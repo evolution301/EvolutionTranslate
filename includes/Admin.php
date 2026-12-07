@@ -1,0 +1,773 @@
+<?php
+/**
+ * Evolution Suite VI 2.0 WP Admin Console (`V5` Leica Silver & Pure Monochrome):
+ *  - P01=V5 Architectural Hairline Seal Logo + 20x20 WP Sidebar Menu SVG
+ *  - P02=V5 Leica Silver (`#F4F4F5` / `#FFFFFF` / `#09090B` / `#18181B`) + 1% Micro-Signal Dots
+ *  - P03=V1 12px/8px Airy Floating Sheet + `tabular-nums`
+ *  - P04=V1 Airy Precision Dot Matrix in Masthead Corner
+ *  - P05=V2 Apple Segmented Pill Track (`modern-web-guidance` `tabs` compliant)
+ *  - P06=V1 Asymmetric Bento Cockpit + 95% Indexation Gate Matrix
+ *  - P07=V3 Three-Column Pro Translation & Media/PDF Override Studio
+ *  - P08=V1 Dual-Engine Takeover (Antigravity 0-Cost Prompt + Unattended Daily LLM + TRP Clean Import)
+ *  - P09=V1 Live Interactive Frontend Switcher Customizer
+ *
+ * @package EvolutionTranslate
+ */
+
+namespace EvolutionTranslate;
+
+defined( 'ABSPATH' ) || exit;
+
+final class Admin {
+
+	const MENU_SLUG = 'evolution-translate';
+
+	/**
+	 * Register WP Admin menu, Settings API, and scoped assets.
+	 */
+	public static function boot(): void {
+		add_action( 'admin_menu', array( __CLASS__, 'registerMenu' ) );
+		add_action( 'admin_init', array( __CLASS__, 'registerSettings' ) );
+		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'enqueueAssets' ) );
+		add_filter( 'plugin_action_links_' . plugin_basename( EVOT_FILE ), array( __CLASS__, 'pluginActionLinks' ) );
+	}
+
+	/**
+	 * Optional quick link in WP Top Admin Bar for instant jump to Translation Studio.
+	 */
+	public static function bootToolbar(): void {
+		add_action(
+			'admin_bar_menu',
+			static function ( $wp_admin_bar ): void {
+				if ( ! current_user_can( 'manage_options' ) || ! is_object( $wp_admin_bar ) ) {
+					return;
+				}
+				$url = admin_url( 'admin.php?page=' . self::MENU_SLUG );
+				if ( ! is_admin() && is_singular() ) {
+					$url = add_query_arg(
+						array(
+							'tab'     => 'studio',
+							'post_id' => (int) get_queried_object_id(),
+						),
+						$url
+					);
+				}
+				$wp_admin_bar->add_node(
+					array(
+						'id'    => 'evolution-translate',
+						'title' => 'EvoTranslate · ' . strtoupper( Router::currentLang() ),
+						'href'  => $url,
+					)
+				);
+			},
+			95
+		);
+	}
+
+	/**
+	 * Add "控制台" & "双语校对台" action links on WP Plugins list screen.
+	 *
+	 * @param array<int,string> $links Existing links.
+	 * @return array<int,string>
+	 */
+	public static function pluginActionLinks( array $links ): array {
+		$main   = '<a href="' . esc_url( admin_url( 'admin.php?page=' . self::MENU_SLUG ) ) . '"><strong>控制台</strong></a>';
+		$studio = '<a href="' . esc_url( admin_url( 'admin.php?page=' . self::MENU_SLUG . '&tab=studio' ) ) . '">双语校对台</a>';
+		array_unshift( $links, $main, $studio );
+		return $links;
+	}
+
+	/**
+	 * V5 Architectural Hairline Seal SVG (20x20 base64 data URI for WP Admin left menu).
+	 */
+	private static function menuIconDataUri(): string {
+		$svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none">'
+			. '<rect x="2" y="2" width="16" height="16" stroke="#a7aaad" stroke-width="1.5"/>'
+			. '<path d="M5.5 6.5h9M5.5 10h5.5M5.5 13.5h9" stroke="#a7aaad" stroke-width="1.5"/>'
+			. '<rect x="12.5" y="8.5" width="3" height="3" fill="#a7aaad"/>'
+			. '</svg>';
+		return 'data:image/svg+xml;base64,' . base64_encode( $svg );
+	}
+
+	/**
+	 * V5 Architectural Hairline Seal SVG (36x36 Masthead emblem).
+	 */
+	public static function brandSealSvg( int $size = 36 ): string {
+		return '<svg viewBox="0 0 36 36" width="' . $size . '" height="' . $size . '" fill="none" aria-hidden="true">'
+			. '<rect x="1.5" y="1.5" width="33" height="33" rx="4" fill="#FFFFFF" stroke="#09090B" stroke-width="1.6"/>'
+			. '<path d="M9.5 11.8h17M9.5 18h10.5M9.5 24.2h17" stroke="#09090B" stroke-width="1.85"/>'
+			. '<rect x="22.5" y="15.4" width="5.2" height="5.2" fill="#09090B"/>'
+			. '</svg>';
+	}
+
+	/**
+	 * Register top-level WP Admin menu entry.
+	 */
+	public static function registerMenu(): void {
+		add_menu_page(
+			'EvolutionTranslate — 整页语义多语言控制台',
+			'EvoTranslate',
+			'manage_options',
+			self::MENU_SLUG,
+			array( __CLASS__, 'renderPage' ),
+			self::menuIconDataUri(),
+			59
+		);
+	}
+
+	/**
+	 * Register WP Settings API option group.
+	 */
+	public static function registerSettings(): void {
+		register_setting(
+			'evot_settings_group',
+			Options::OPT,
+			array(
+				'type'              => 'array',
+				'sanitize_callback' => array( Options::class, 'sanitize' ),
+				'default'           => Options::defaults(),
+			)
+		);
+	}
+
+	/**
+	 * Enqueue VI 2.0 CSS & JS strictly on the EvolutionTranslate admin page.
+	 */
+	public static function enqueueAssets( string $hook ): void {
+		if ( 'toplevel_page_' . self::MENU_SLUG !== $hook ) {
+			return;
+		}
+
+		wp_enqueue_style(
+			'evot-admin-vi2',
+			plugins_url( 'includes/Assets/admin.css', EVOT_FILE ),
+			array(),
+			EVOT_VERSION
+		);
+
+		wp_enqueue_script(
+			'evot-admin-vi2',
+			plugins_url( 'includes/Assets/admin.js', EVOT_FILE ),
+			array(),
+			EVOT_VERSION,
+			true
+		);
+
+		$catalog = Languages::catalog();
+		$flags   = array();
+		foreach ( array_keys( $catalog ) as $code ) {
+			$flags[ $code ] = Languages::flagSvg( $code );
+		}
+
+		wp_localize_script(
+			'evot-admin-vi2',
+			'EVOT_ADMIN',
+			array(
+				'restUrl'      => esc_url_raw( rest_url( Rest::NS ) ),
+				'nonce'        => wp_create_nonce( 'wp_rest' ),
+				'siteUrl'      => home_url( '/' ),
+				'sourceLang'   => Router::sourceLang(),
+				'targetLangs'  => Options::targetLangs(),
+				'catalog'      => $catalog,
+				'flags'        => $flags,
+				'initPostId'   => isset( $_GET['post_id'] ) ? (int) $_GET['post_id'] : 0, // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+				'initTab'      => isset( $_GET['tab'] ) ? sanitize_key( (string) $_GET['tab'] ) : 'dashboard', // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			)
+		);
+	}
+
+	/**
+	 * Render the 5-Tab Evolution Suite VI 2.0 Console.
+	 */
+	public static function renderPage(): void {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+
+		$opts       = Options::all();
+		$stats      = BundleStore::stats();
+		$catalog    = Languages::catalog();
+		$targets    = Options::targetLangs();
+		$trpTables  = MigratorTrp::discoverTables();
+		$cacheReady = CacheBridge::isEvolutionCacheActive();
+		$initTab    = isset( $_GET['tab'] ) ? sanitize_key( (string) $_GET['tab'] ) : 'dashboard'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$validTabs  = array( 'dashboard', 'studio', 'switcher', 'glossary', 'takeover' );
+		if ( ! in_array( $initTab, $validTabs, true ) ) {
+			$initTab = 'dashboard';
+		}
+
+		// Compute aggregate coverage across tracked languages.
+		$totalLocked  = 0;
+		$totalSegs    = 0;
+		$sumAvg       = 0.0;
+		$countedLangs = 0;
+		foreach ( $stats['languages'] as $lStat ) {
+			$totalSegs   += (int) $lStat['total'];
+			$totalLocked += (int) $lStat['locked'];
+			if ( (int) $lStat['tracked_pages'] > 0 ) {
+				$sumAvg += (float) $lStat['avg_coverage'];
+				++$countedLangs;
+			}
+		}
+		$globalPct = $countedLangs > 0 ? round( $sumAvg / $countedLangs, 1 ) : ( $totalSegs > 0 ? 100.0 : 0.0 );
+		$ringDash  = round( 138 - ( 138 * min( 100.0, $globalPct ) / 100.0 ), 1 );
+		$footKb    = round( ( (int) $stats['db_bytes'] + (int) $stats['snapshot_bytes'] ) / 1024, 1 );
+		$footLabel = $footKb >= 1024 ? round( $footKb / 1024, 2 ) . ' MB' : max( 0.1, $footKb ) . ' KB';
+
+		$restBase  = rest_url( Rest::NS );
+		$aiPrompt  = sprintf(
+			'请连接我的网站 EvolutionTranslate 接口 %s （请求头 X-EvolutionTranslate-Key: %s），拉取全站待译页面与新文章整页语义包，按当地母语买手搜索意图执行 Track A（Title/Meta/FAQ 重构）与 Track B（<b1>/<a1> 整句语序重排），保留全部型号 SKU 并推回永久锁定（status=2）。',
+			$restBase,
+			(string) $opts['api_key']
+		);
+
+		$tabs = array(
+			'dashboard' => '概览与 95% 收录大盘',
+			'studio'    => '按页三栏双语校对台',
+			'switcher'  => '语种与前端切换器',
+			'glossary'  => '品牌语义、术语锁与 SEO',
+			'takeover'  => '反重力 AI 接管 & 自动队列',
+		);
+		?>
+		<div class="wrap evos-wrap" id="evosApp">
+			<!-- P05=V2 Masthead + P04=V1 Airy Dot Matrix Corner + Apple Segmented Pill Track -->
+			<header class="evos-masthead">
+				<div class="evos-masthead__top">
+					<div class="evos-brand">
+						<?php echo self::brandSealSvg( 38 ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+						<div>
+							<div class="evos-brand__row">
+								<h1 class="evos-brand__title">EvolutionTranslate</h1>
+								<span class="evos-mono evos-ver">v<?php echo esc_html( EVOT_VERSION ); ?></span>
+								<span class="evos-chip">
+									<span class="evos-dot <?php echo ! empty( $opts['enabled'] ) ? 'evos-dot--ok' : 'evos-dot--warn'; ?>"></span>
+									<?php echo ! empty( $opts['enabled'] ) ? 'O(1) 编译态引擎运行中' : '已暂停前台接管'; ?>
+								</span>
+								<?php if ( $cacheReady ) : ?>
+									<span class="evos-chip"><span class="evos-dot evos-dot--ok"></span>EvolutionCache 已握手</span>
+								<?php endif; ?>
+							</div>
+							<p class="evos-brand__sub">
+								母本语言：<strong><?php echo esc_html( strtoupper( (string) $opts['source_lang'] ) ); ?></strong>
+								· 已启用 <strong><?php echo count( $targets ); ?></strong> 个目标语种
+								· Google 收录门禁：<strong>&ge;<?php echo (int) $opts['indexation_gate_pct']; ?>% 放行</strong>
+							</p>
+						</div>
+					</div>
+					<div class="evos-masthead__actions">
+						<button type="button" class="evos-btn evos-btn--sec" id="evotBtnScanCompile">扫描覆盖率 &amp; 重编译快照</button>
+						<button type="button" class="evos-btn evos-btn--pri" id="evotBtnRunQueue">
+							推进待译队列 (<span class="evos-num" id="evotQueueBadge"><?php echo (int) $stats['queue']['pending']; ?></span>)
+						</button>
+					</div>
+				</div>
+
+				<!-- modern-web-guidance `tabs` compliant Apple Segmented Pill Track -->
+				<div class="evos-pill-scroller">
+					<div class="evos-tablist" role="tablist" aria-label="EvolutionTranslate 控制台导航" focusgroup="tablist nomemory">
+						<?php foreach ( $tabs as $tKey => $tLabel ) : ?>
+							<?php $isSel = ( $tKey === $initTab ); ?>
+							<button
+								type="button"
+								role="tab"
+								id="evot-tab-<?php echo esc_attr( $tKey ); ?>"
+								class="evos-tab"
+								data-tab="<?php echo esc_attr( $tKey ); ?>"
+								aria-selected="<?php echo $isSel ? 'true' : 'false'; ?>"
+								aria-controls="evot-panel-<?php echo esc_attr( $tKey ); ?>"
+								tabindex="<?php echo $isSel ? '0' : '-1'; ?>"
+								<?php echo $isSel ? 'focusgroupstart' : ''; ?>
+							><?php echo esc_html( $tLabel ); ?></button>
+						<?php endforeach; ?>
+					</div>
+				</div>
+			</header>
+
+			<div class="evos-panels-stack">
+				<!-- ============================================================
+				     TAB 1: P06=V1 Asymmetric Bento Cockpit + 95% Gate Matrix
+				     ============================================================ -->
+				<section
+					role="tabpanel"
+					id="evot-panel-dashboard"
+					aria-labelledby="evot-tab-dashboard"
+					class="evos-tabpanel"
+					<?php echo 'dashboard' === $initTab ? '' : 'hidden="until-found"'; ?>
+				>
+					<div class="evos-panel-inner">
+						<div class="evos-bento">
+							<div class="evos-card evos-bento__hero">
+								<div class="evos-flex-between">
+									<div>
+										<div class="evos-lbl">整站多语语义覆盖率 &amp; 收录门禁</div>
+										<div class="evos-kpi evos-num"><?php echo esc_html( (string) $globalPct ); ?>%</div>
+										<div class="evos-hint">&ge;<?php echo (int) $opts['indexation_gate_pct']; ?>% 自动开放 <code class="evos-mono">index,follow</code> 并入 Sitemap</div>
+									</div>
+									<svg viewBox="0 0 56 56" width="56" height="56" aria-hidden="true">
+										<circle cx="28" cy="28" r="22" fill="none" stroke="var(--evos-surface-2)" stroke-width="5"/>
+										<circle cx="28" cy="28" r="22" fill="none" stroke="var(--evos-ink)" stroke-width="5" stroke-dasharray="138" stroke-dashoffset="<?php echo esc_attr( (string) $ringDash ); ?>" stroke-linecap="round" transform="rotate(-90 28 28)"/>
+										<text x="28" y="31.5" text-anchor="middle" font-size="11" font-weight="700" fill="var(--evos-ink)"><?php echo count( $targets ); ?> 语</text>
+									</svg>
+								</div>
+							</div>
+
+							<div class="evos-card">
+								<div class="evos-flex-between">
+									<span class="evos-icon-box">
+										<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="7.2" width="9.6" height="6.5" rx="1.6"/><path d="M5.3 7.2V5.1a2.7 2.7 0 0 1 5.4 0v2.1"/></svg>
+									</span>
+									<span class="evos-chip"><span class="evos-dot evos-dot--ok"></span>SHA-1 锁定</span>
+								</div>
+								<div class="evos-lbl evos-mt-10">永久锁定与总译文段数</div>
+								<div class="evos-kpi-sm evos-num"><?php echo (int) $totalLocked; ?> / <?php echo (int) $totalSegs; ?></div>
+							</div>
+
+							<div class="evos-card">
+								<div class="evos-flex-between">
+									<span class="evos-icon-box">
+										<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M8.8 2L3.8 9h4l-.6 5 5-7h-4l.6-5z"/></svg>
+									</span>
+									<span class="evos-chip">已完成 <?php echo (int) $stats['queue']['done']; ?></span>
+								</div>
+								<div class="evos-lbl evos-mt-10">异步新文章待译队列</div>
+								<div class="evos-kpi-sm evos-num"><?php echo (int) $stats['queue']['pending']; ?> 项</div>
+							</div>
+
+							<div class="evos-card">
+								<div class="evos-flex-between">
+									<span class="evos-icon-box">
+										<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8" cy="4.2" rx="4.8" ry="2"/><path d="M3.2 4.2v7.6c0 1.1 2.15 2 4.8 2s4.8-.9 4.8-2V4.2"/><path d="M3.2 8c0 1.1 2.15 2 4.8 2s4.8-.9 4.8-2"/></svg>
+									</span>
+									<span class="evos-chip"><?php echo (int) $stats['snapshot_files']; ?> 个快照</span>
+								</div>
+								<div class="evos-lbl evos-mt-10">存储与快照净占用 (0 慢查询)</div>
+								<div class="evos-kpi-sm evos-num"><?php echo esc_html( $footLabel ); ?></div>
+							</div>
+						</div>
+
+						<div class="evos-card evos-mt-14">
+							<div class="evos-card__head">
+								<h2>目标语种覆盖率与 95% Google 收录门禁矩阵</h2>
+								<span class="evos-hint">未达 <?php echo (int) $opts['indexation_gate_pct']; ?>% 完稿度的外语页自动输出 noindex 并从 hreflang / Sitemap 隔离</span>
+							</div>
+							<div class="evos-tbl-wrap">
+								<table class="evos-tbl">
+									<thead>
+										<tr>
+											<th>目标语种</th>
+											<th>路径前缀</th>
+											<th>平均完稿进度</th>
+											<th>Google 收录门禁状态</th>
+											<th class="evos-num-col">已放行页数</th>
+											<th class="evos-num-col">门禁保护中</th>
+											<th class="evos-num-col">已存段落 (永久锁)</th>
+										</tr>
+									</thead>
+									<tbody>
+										<?php foreach ( $targets as $lc ) : ?>
+											<?php
+											$meta  = Languages::get( $lc );
+											$lStat = $stats['languages'][ $lc ] ?? array( 'total' => 0, 'locked' => 0, 'indexed_pages' => 0, 'guarded_pages' => 0, 'avg_coverage' => 0.0, 'tracked_pages' => 0 );
+											$pct   = (float) $lStat['avg_coverage'];
+											$isOk  = ( (int) $lStat['tracked_pages'] > 0 && $pct >= (float) $opts['indexation_gate_pct'] );
+											?>
+											<tr>
+												<td>
+													<span class="evos-lang-cell">
+														<?php echo Languages::flagSvg( $lc ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+														<strong><?php echo esc_html( $meta ? $meta['native'] : $lc ); ?></strong>
+														<span class="evos-muted">(<?php echo esc_html( $meta ? $meta['name_zh'] : $lc ); ?>)</span>
+													</span>
+												</td>
+												<td class="evos-mono">
+													/<?php echo esc_html( $lc ); ?>/
+													<?php if ( Languages::isRtl( $lc ) ) : ?>
+														<span class="evos-chip evos-chip--xs">RTL</span>
+													<?php endif; ?>
+												</td>
+												<td style="min-width:160px;">
+													<div class="evos-prog-row">
+														<div class="evos-prog"><div class="evos-prog__bar" style="width:<?php echo esc_attr( (string) min( 100, $pct ) ); ?>%;"></div></div>
+														<span class="evos-mono"><?php echo esc_html( (string) $pct ); ?>%</span>
+													</div>
+												</td>
+												<td>
+													<span class="evos-chip">
+														<span class="evos-dot <?php echo $isOk ? 'evos-dot--ok' : 'evos-dot--warn'; ?>"></span>
+														<?php
+														if ( 0 === (int) $lStat['tracked_pages'] ) {
+															echo '待首次扫描或接管';
+														} elseif ( $isOk ) {
+															echo '已放行 Sitemap · index';
+														} else {
+															echo '门禁保护中 · noindex';
+														}
+														?>
+													</span>
+												</td>
+												<td class="evos-mono evos-num-col"><?php echo (int) $lStat['indexed_pages']; ?></td>
+												<td class="evos-mono evos-num-col"><?php echo (int) $lStat['guarded_pages']; ?></td>
+												<td class="evos-mono evos-num-col"><?php echo (int) $lStat['total']; ?> (<?php echo (int) $lStat['locked']; ?>)</td>
+											</tr>
+										<?php endforeach; ?>
+									</tbody>
+								</table>
+							</div>
+						</div>
+					</div>
+				</section>
+
+				<!-- ============================================================
+				     TAB 2: P07=V3 Three-Column Pro Translation & Media Studio
+				     ============================================================ -->
+				<section
+					role="tabpanel"
+					id="evot-panel-studio"
+					aria-labelledby="evot-tab-studio"
+					class="evos-tabpanel"
+					<?php echo 'studio' === $initTab ? '' : 'hidden="until-found"'; ?>
+				>
+					<div class="evos-panel-inner">
+						<div class="evos-card evos-studio">
+							<!-- Column 1: Page Directory -->
+							<aside class="evos-studio__nav">
+								<div class="evos-studio__head">
+									<strong>① 页面与文章目录</strong>
+								</div>
+								<input type="search" id="evotStudioSearch" class="evos-input" placeholder="搜索标题或 URL 路径..." />
+								<div class="evos-studio__langbar" id="evotStudioLangPills">
+									<?php foreach ( $targets as $idx => $lc ) : ?>
+										<button type="button" class="evos-lang-pill <?php echo 0 === $idx ? 'is-active' : ''; ?>" data-studio-lang="<?php echo esc_attr( $lc ); ?>">
+											<?php echo esc_html( strtoupper( $lc ) ); ?>
+										</button>
+									<?php endforeach; ?>
+								</div>
+								<div class="evos-studio__list" id="evotStudioPageList">
+									<div class="evos-muted" style="padding:12px 4px;">正在加载页面清单...</div>
+								</div>
+							</aside>
+
+							<!-- Column 2: Bilingual Segment & Media Override Editor -->
+							<div class="evos-studio__main">
+								<div class="evos-flex-between evos-studio__toolbar">
+									<div>
+										<strong id="evotStudioCurTitle">② 选择左侧任意页面开始精校</strong>
+										<span class="evos-mono evos-muted" id="evotStudioCurUrl" style="margin-inline-start:8px;"></span>
+									</div>
+									<div class="evos-seg">
+										<button type="button" class="is-on" data-studio-sub="segments">双语整段 &amp; TDK</button>
+										<button type="button" data-studio-sub="media">带字图 / 外语 PDF 替换</button>
+									</div>
+								</div>
+
+								<div id="evotStudioEditorBody" class="evos-studio__body">
+									<div class="evos-empty">点击左侧目录中的任意页面或文章，即可在此处编辑母语 SEO Title/Meta、带 <code>&lt;b1&gt;/&lt;a1&gt;</code> 标签重排的整句译文与外语专属 PDF 画册。</div>
+								</div>
+							</div>
+
+							<!-- Column 3: Glossary Locks & 95% Gate Guardrail -->
+							<aside class="evos-studio__rail">
+								<div class="evos-studio__head"><strong>③ 门禁护栏 &amp; 术语锁</strong></div>
+								<div class="evos-rail-block">
+									<div class="evos-lbl">当前页 95% 收录门禁状态</div>
+									<div id="evotStudioGateChip" class="evos-mt-6"><span class="evos-chip">未选定页面</span></div>
+								</div>
+								<div class="evos-rail-block">
+									<div class="evos-lbl">本页命中禁译品牌 / SKU 锁</div>
+									<div id="evotStudioSkuCloud" class="evos-sku-cloud evos-mt-6">
+										<span class="evos-muted">自动检测型号代码</span>
+									</div>
+								</div>
+								<div class="evos-rail-block">
+									<button type="button" class="evos-btn evos-btn--pri evos-w-full" id="evotBtnSaveStudio" disabled>保存整页并刷缓存</button>
+									<a href="#" target="_blank" rel="noopener" id="evotStudioPreviewLink" class="evos-btn evos-btn--sec evos-w-full evos-mt-8" style="justify-content:center;text-decoration:none;">新窗口预览外语页 &nearr;</a>
+								</div>
+							</aside>
+						</div>
+					</div>
+				</section>
+
+				<!-- ============================================================
+				     TAB 3: P09=V1 Languages & Live Frontend Switcher Sandbox
+				     ============================================================ -->
+				<section
+					role="tabpanel"
+					id="evot-panel-switcher"
+					aria-labelledby="evot-tab-switcher"
+					class="evos-tabpanel"
+					<?php echo 'switcher' === $initTab ? '' : 'hidden="until-found"'; ?>
+				>
+					<div class="evos-panel-inner">
+						<form method="post" action="options.php" class="evos-form">
+							<?php settings_fields( 'evot_settings_group' ); ?>
+							<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_form_submit]" value="1" />
+							<?php foreach ( array( 'enabled', 'switcher_show_flags', 'switcher_auto_menu', 'switcher_floating_on', 'browser_lang_hint', 'compat_trp_shortcode' ) as $tf ) : ?>
+								<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_tab_fields][]" value="<?php echo esc_attr( $tf ); ?>" />
+							<?php endforeach; ?>
+
+							<div class="evos-grid-2">
+								<div class="evos-card">
+									<div class="evos-card__head">
+										<h2>启用目标语种（全语种保持干净英文 URL Slug）</h2>
+										<label class="evos-toggle">
+											<input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[enabled]" value="1" <?php checked( 1, (int) $opts['enabled'] ); ?> />
+											<span>启用前台多语路由</span>
+										</label>
+									</div>
+									<div class="evos-field">
+										<label class="evos-lbl">网站母本默认语言（无前缀根路径）</label>
+										<select name="<?php echo esc_attr( Options::OPT ); ?>[source_lang]" class="evos-select">
+											<?php foreach ( $catalog as $cKey => $cMeta ) : ?>
+												<option value="<?php echo esc_attr( $cKey ); ?>" <?php selected( $opts['source_lang'], $cKey ); ?>>
+													<?php echo esc_html( $cMeta['upper'] . ' — ' . $cMeta['native'] . ' (' . $cMeta['name_zh'] . ')' ); ?>
+												</option>
+											<?php endforeach; ?>
+										</select>
+									</div>
+									<div class="evos-lang-grid evos-mt-10">
+										<?php foreach ( $catalog as $cKey => $cMeta ) : ?>
+											<?php if ( $cKey === $opts['source_lang'] ) continue; ?>
+											<label class="evos-lang-chk">
+												<input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[target_langs][]" value="<?php echo esc_attr( $cKey ); ?>" <?php checked( in_array( $cKey, $targets, true ) ); ?> />
+												<?php echo Languages::flagSvg( $cKey ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+												<span><strong><?php echo esc_html( $cMeta['upper'] ); ?></strong> · <?php echo esc_html( $cMeta['name_zh'] ); ?></span>
+											</label>
+										<?php endforeach; ?>
+									</div>
+								</div>
+
+								<div class="evos-card">
+									<div class="evos-card__head">
+										<h2>前端 5 套语言切换器配置 &amp; 实时预览沙盒</h2>
+										<span class="evos-chip">短代码 <code>[language-switcher]</code> 已兼容</span>
+									</div>
+
+									<div class="evos-fe-sandbox" id="evotFePreviewBox">
+										<div class="evos-muted evos-mono" style="font-size:11.5px;">HOST HEADER PREVIEW</div>
+										<div id="evotFePreviewMount"></div>
+									</div>
+
+									<div class="evos-grid-2 evos-mt-14">
+										<div class="evos-field">
+											<label class="evos-lbl">切换器预置形态</label>
+											<select name="<?php echo esc_attr( Options::OPT ); ?>[switcher_preset]" id="evotSwPreset" class="evos-select">
+												<option value="v1" <?php selected( $opts['switcher_preset'], 'v1' ); ?>>V1 · 白底细框矢量国旗+简称下拉 (定稿默认)</option>
+												<option value="v2" <?php selected( $opts['switcher_preset'], 'v2' ); ?>>V2 · 极简建筑横排文字栏 (EN / FR / ES)</option>
+												<option value="v3" <?php selected( $opts['switcher_preset'], 'v3' ); ?>>V3 · 深色海报顶栏磨砂反白下拉</option>
+												<option value="v4" <?php selected( $opts['switcher_preset'], 'v4' ); ?>>V4 · 底角精致悬浮胶囊</option>
+												<option value="v5" <?php selected( $opts['switcher_preset'], 'v5' ); ?>>V5 · 手机抽屉全宽双列大触控网格</option>
+											</select>
+										</div>
+										<div class="evos-field">
+											<label class="evos-lbl">文字标签模式</label>
+											<select name="<?php echo esc_attr( Options::OPT ); ?>[switcher_label_mode]" id="evotSwLabel" class="evos-select">
+												<option value="code" <?php selected( $opts['switcher_label_mode'], 'code' ); ?>>大写简称 (EN / FR / ES)</option>
+												<option value="native" <?php selected( $opts['switcher_label_mode'], 'native' ); ?>>母语全称 (English / Español)</option>
+												<option value="both" <?php selected( $opts['switcher_label_mode'], 'both' ); ?>>简称 + 母语 (ES · Español)</option>
+											</select>
+										</div>
+									</div>
+
+									<div class="evos-grid-2 evos-mt-10">
+										<div class="evos-field">
+											<label class="evos-lbl">圆角曲率 (<span class="evos-mono" id="evotSwRadiusVal"><?php echo (int) $opts['switcher_radius']; ?>px</span>)</label>
+											<input type="range" min="0" max="12" name="<?php echo esc_attr( Options::OPT ); ?>[switcher_radius]" id="evotSwRadius" value="<?php echo (int) $opts['switcher_radius']; ?>" style="width:100%;" />
+										</div>
+										<div class="evos-field">
+											<label class="evos-lbl">下拉框最小宽度 (px)</label>
+											<input type="number" min="84" max="240" name="<?php echo esc_attr( Options::OPT ); ?>[switcher_width]" value="<?php echo (int) $opts['switcher_width']; ?>" class="evos-input evos-mono" />
+										</div>
+									</div>
+
+									<div class="evos-checks-stack evos-mt-10">
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[switcher_show_flags]" id="evotSwFlags" value="1" <?php checked( 1, (int) $opts['switcher_show_flags'] ); ?> /> 显示内联矢量高清国旗（0 外部图片请求）</label>
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[compat_trp_shortcode]" value="1" <?php checked( 1, (int) $opts['compat_trp_shortcode'] ); ?> /> 原地接管 <code>[language-switcher]</code> 短代码（零代码替换 TRP）</label>
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[switcher_auto_menu]" value="1" <?php checked( 1, (int) $opts['switcher_auto_menu'] ); ?> /> 自动追加到主导航菜单末尾</label>
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[switcher_floating_on]" value="1" <?php checked( 1, (int) $opts['switcher_floating_on'] ); ?> /> 同时开启左下角悬浮语言切换胶囊（自动避让右侧 WhatsApp）</label>
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[browser_lang_hint]" value="1" <?php checked( 1, (int) $opts['browser_lang_hint'] ); ?> /> 开启首次访客非打扰母语切换轻提示气泡（严禁服务端 302 强跳，100% 保护 CF 缓存）</label>
+									</div>
+
+									<div class="evos-mt-14">
+										<button type="submit" class="evos-btn evos-btn--pri">保存语种与切换器配置</button>
+									</div>
+								</div>
+							</div>
+						</form>
+					</div>
+				</section>
+
+				<!-- ============================================================
+				     TAB 4: Brand Semantics, Glossary Locks & 95% SEO/GEO Gate
+				     ============================================================ -->
+				<section
+					role="tabpanel"
+					id="evot-panel-glossary"
+					aria-labelledby="evot-tab-glossary"
+					class="evos-tabpanel"
+					<?php echo 'glossary' === $initTab ? '' : 'hidden="until-found"'; ?>
+				>
+					<div class="evos-panel-inner">
+						<form method="post" action="options.php" class="evos-form">
+							<?php settings_fields( 'evot_settings_group' ); ?>
+							<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_form_submit]" value="1" />
+							<?php foreach ( array( 'transcreation_seo', 'cf7_attribution', 'seo_hreflang', 'seo_translate_meta', 'seo_translate_jsonld', 'seo_translate_alt', 'sitemap_multilang', 'rtl_auto_fix', 'cache_synergy', 'github_updates', 'wipe_on_uninstall' ) as $tf ) : ?>
+								<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_tab_fields][]" value="<?php echo esc_attr( $tf ); ?>" />
+							<?php endforeach; ?>
+
+							<div class="evos-grid-2">
+								<div class="evos-card">
+									<div class="evos-card__head"><h2>企业行业人设 &amp; 禁译品牌型号锁</h2></div>
+									<div class="evos-field">
+										<label class="evos-lbl">站点业务背景提示词（AI 翻译每次必读）</label>
+										<textarea rows="3" name="<?php echo esc_attr( Options::OPT ); ?>[brand_context]" class="evos-textarea"><?php echo esc_textarea( (string) $opts['brand_context'] ); ?></textarea>
+									</div>
+									<div class="evos-field evos-mt-10">
+										<label class="evos-lbl">禁译品牌词与认证专有名词（每行一个，型号如 G2059 / 40HQ 已自动正则保护）</label>
+										<textarea rows="4" name="<?php echo esc_attr( Options::OPT ); ?>[protected_terms]" class="evos-textarea evos-mono"><?php echo esc_textarea( (string) $opts['protected_terms'] ); ?></textarea>
+									</div>
+									<div class="evos-field evos-mt-10">
+										<label class="evos-lbl">行业强制术语表 JSON（示例：<code>{"Modular Sofa": {"es": "Sofá modular a medida"}}</code>）</label>
+										<textarea rows="4" name="<?php echo esc_attr( Options::OPT ); ?>[glossary_json]" class="evos-textarea evos-mono"><?php echo esc_textarea( (string) $opts['glossary_json'] ); ?></textarea>
+									</div>
+								</div>
+
+								<div class="evos-card">
+									<div class="evos-card__head"><h2>95% 完稿收录门禁、SEO 重构 &amp; 表单归因</h2></div>
+									<div class="evos-grid-2">
+										<div class="evos-field">
+											<label class="evos-lbl">Google 放行收录最低完稿度 (%)</label>
+											<input type="number" min="0" max="100" name="<?php echo esc_attr( Options::OPT ); ?>[indexation_gate_pct]" value="<?php echo (int) $opts['indexation_gate_pct']; ?>" class="evos-input evos-mono" />
+										</div>
+										<div class="evos-field">
+											<label class="evos-lbl">Sitemap 排除 CPT（逗号分隔）</label>
+											<input type="text" name="<?php echo esc_attr( Options::OPT ); ?>[sitemap_exclude_cpts]" value="<?php echo esc_attr( (string) $opts['sitemap_exclude_cpts'] ); ?>" class="evos-input evos-mono" />
+										</div>
+									</div>
+
+									<div class="evos-checks-stack evos-mt-10">
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[transcreation_seo]" value="1" <?php checked( 1, (int) $opts['transcreation_seo'] ); ?> /> 开启 Track A 母语买家搜索词重构（严控 Title &le;65c / Meta &le;158c 防截断）</label>
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[cf7_attribution]" value="1" <?php checked( 1, (int) $opts['cf7_attribution'] ); ?> /> 开启 CF7 表单反馈语种本地化 + 销售询盘邮件自动追加访客语种标签</label>
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[seo_hreflang]" value="1" <?php checked( 1, (int) $opts['seo_hreflang'] ); ?> /> 自动注入达标语种 <code>hreflang</code> + <code>x-default</code> 与多语 Canonical</label>
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[seo_translate_jsonld]" value="1" <?php checked( 1, (int) $opts['seo_translate_jsonld'] ); ?> /> 自动本地化 <code>FAQPage</code> / <code>Product</code> / <code>BreadcrumbList</code> JSON-LD</label>
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[seo_translate_alt]" value="1" <?php checked( 1, (int) $opts['seo_translate_alt'] ); ?> /> 自动母语化图片 <code>alt</code> 与输入框 <code>placeholder</code></label>
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[sitemap_multilang]" value="1" <?php checked( 1, (int) $opts['sitemap_multilang'] ); ?> /> 自动将完稿外语 URL 注入 Rank Math / 站点 XML Sitemap</label>
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[rtl_auto_fix]" value="1" <?php checked( 1, (int) $opts['rtl_auto_fix'] ); ?> /> 阿语/希伯来语自动开启 RTL 排版护栏（清零字距 + 国际电话 <code>&lt;bdi&gt;</code> 防倒置）</label>
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[cache_synergy]" value="1" <?php checked( 1, (int) $opts['cache_synergy'] ); ?> /> 译文更新后自动精准刷新 EvolutionCache 对应 URL 缓存</label>
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[github_updates]" value="1" <?php checked( 1, (int) $opts['github_updates'] ); ?> /> 启用 GitHub 官方 Release 免授权码一键自动更新</label>
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[wipe_on_uninstall]" value="1" <?php checked( 1, (int) $opts['wipe_on_uninstall'] ); ?> /> 卸载删除插件时同时清空全部译文数据库表（默认关闭防误删）</label>
+									</div>
+
+									<div class="evos-mt-14">
+										<button type="submit" class="evos-btn evos-btn--pri">保存品牌语义与 SEO 门禁规则</button>
+									</div>
+								</div>
+							</div>
+						</form>
+					</div>
+				</section>
+
+				<!-- ============================================================
+				     TAB 5: P08=V1 Dual-Engine Takeover + Daily LLM + TRP Import
+				     ============================================================ -->
+				<section
+					role="tabpanel"
+					id="evot-panel-takeover"
+					aria-labelledby="evot-tab-takeover"
+					class="evos-tabpanel"
+					<?php echo 'takeover' === $initTab ? '' : 'hidden="until-found"'; ?>
+				>
+					<div class="evos-panel-inner">
+						<div class="evos-grid-2">
+							<!-- Left Card: Mode A Antigravity 0-API-Cost Takeover -->
+							<div class="evos-card">
+								<div class="evos-card__head">
+									<h2>模式 A · 反重力 AI 零 API 费全程接管</h2>
+									<span class="evos-chip"><span class="evos-dot evos-dot--ok"></span>会员主力省钱模式</span>
+								</div>
+								<p class="evos-hint">无需购买第三方翻译 API 额度，一键复制下方指令发给反重力（Antigravity / Claude Code / Cursor），AI 将直接按整页上下文精翻全站并写入 SHA-1 永久锁：</p>
+								<pre class="evos-codebox evos-mono" id="evotTakeoverPrompt"><?php echo esc_html( $aiPrompt ); ?></pre>
+								<div class="evos-btn-row evos-mt-10">
+									<button type="button" class="evos-btn evos-btn--pri" id="evotBtnCopyPrompt">一键复制反重力接管指令</button>
+									<button type="button" class="evos-btn evos-btn--sec" id="evotBtnRotateKey">轮换 X-EvolutionTranslate-Key</button>
+								</div>
+
+								<!-- Q12: Clean Selective Legacy TRP Import -->
+								<div class="evos-divider"></div>
+								<div class="evos-card__head">
+									<h2>旧 TranslatePress 资产去芜存菁导入</h2>
+									<span class="evos-chip">检出 <?php echo count( $trpTables ); ?> 张旧字典表</span>
+								</div>
+								<p class="evos-hint">默认仅提取旧库中 <code>status = 2</code> 的人工精修黄金译文，100% 拒收历史生硬机翻垃圾：</p>
+								<div class="evos-flex-between evos-mt-8" style="flex-wrap:wrap;gap:10px;">
+									<label style="font-size:12.5px;display:inline-flex;align-items:center;gap:6px;">
+										<input type="checkbox" id="evotTrpIncludeAuto" value="1" />
+										<span>连同旧机翻词条 (status=1) 一并导入做临时垫底</span>
+									</label>
+									<button type="button" class="evos-btn evos-btn--sec" id="evotBtnImportTrp">执行纯净清洗导入</button>
+								</div>
+							</div>
+
+							<!-- Right Card: Mode B Daily New Article Unattended LLM Engine -->
+							<div class="evos-card">
+								<form method="post" action="options.php" class="evos-form">
+									<?php settings_fields( 'evot_settings_group' ); ?>
+									<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_form_submit]" value="1" />
+									<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_tab_fields][]" value="auto_translate_posts" />
+
+									<div class="evos-card__head">
+										<h2>模式 B · 每日新文章无人值守自动引擎</h2>
+										<label class="evos-toggle">
+											<input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[auto_translate_posts]" value="1" <?php checked( 1, (int) $opts['auto_translate_posts'] ); ?> />
+											<span>发文自动入队</span>
+										</label>
+									</div>
+
+									<div class="evos-field">
+										<label class="evos-lbl">一键切换大模型服务商预设</label>
+										<div class="evos-preset-bar" id="evotLlmPresets">
+											<button type="button" class="evos-btn evos-btn--sec" data-preset="deepseek" data-url="https://api.deepseek.com/v1" data-model="deepseek-chat">DeepSeek V3</button>
+											<button type="button" class="evos-btn evos-btn--sec" data-preset="gemini" data-url="https://generativelanguage.googleapis.com/v1beta" data-model="gemini-2.5-flash">Gemini 2.5 Flash</button>
+											<button type="button" class="evos-btn evos-btn--sec" data-preset="openai" data-url="https://api.openai.com/v1" data-model="gpt-4o">OpenAI GPT-4o</button>
+											<button type="button" class="evos-btn evos-btn--sec" data-preset="anthropic" data-url="https://api.anthropic.com/v1" data-model="claude-3-5-sonnet-latest">Claude Sonnet</button>
+										</div>
+										<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[llm_preset]" id="evotLlmPresetInput" value="<?php echo esc_attr( (string) $opts['llm_preset'] ); ?>" />
+									</div>
+
+									<div class="evos-grid-2 evos-mt-10">
+										<div class="evos-field">
+											<label class="evos-lbl">API Base URL</label>
+											<input type="url" name="<?php echo esc_attr( Options::OPT ); ?>[llm_base_url]" id="evotLlmUrlInput" value="<?php echo esc_attr( (string) $opts['llm_base_url'] ); ?>" class="evos-input evos-mono" />
+										</div>
+										<div class="evos-field">
+											<label class="evos-lbl">模型名称 Model</label>
+											<input type="text" name="<?php echo esc_attr( Options::OPT ); ?>[llm_model]" id="evotLlmModelInput" value="<?php echo esc_attr( (string) $opts['llm_model'] ); ?>" class="evos-input evos-mono" />
+										</div>
+									</div>
+
+									<div class="evos-grid-2 evos-mt-10">
+										<div class="evos-field">
+											<label class="evos-lbl">API Key（已保存密钥自动掩码保护）</label>
+											<input type="password" name="<?php echo esc_attr( Options::OPT ); ?>[llm_api_key]" value="<?php echo ! empty( $opts['llm_api_key'] ) ? 'sk-••••••••••••••••' : ''; ?>" placeholder="sk-..." class="evos-input evos-mono" autocomplete="new-password" />
+										</div>
+										<div class="evos-field">
+											<label class="evos-lbl">每次 Cron 推进篇数</label>
+											<input type="number" min="1" max="10" name="<?php echo esc_attr( Options::OPT ); ?>[queue_batch_size]" value="<?php echo (int) $opts['queue_batch_size']; ?>" class="evos-input evos-mono" />
+										</div>
+									</div>
+
+									<div class="evos-btn-row evos-mt-14">
+										<button type="submit" class="evos-btn evos-btn--pri">保存自动翻译引擎配置</button>
+										<button type="button" class="evos-btn evos-btn--sec" id="evotBtnTestLlm">测试 API 连通性</button>
+									</div>
+								</form>
+							</div>
+						</div>
+					</div>
+				</section>
+			</div>
+
+			<div class="evos-toast" id="evotToast" role="status" aria-live="polite"></div>
+		</div>
+		<?php
+	}
+}

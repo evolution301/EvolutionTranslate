@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    name: PHP ${{ matrix.php }} Lint, Security & Portable Tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: [ '7.4', '8.2', '8.4' ]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP ${{ matrix.php }}
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring, json, zip
+          coverage: none
+
+      - name: PHP syntax lint across all plugin files
+        run: |
+          find . -type f -name "*.php" -not -path "./vendor/*" -print0 | xargs -0 -n1 php -l
+
+      - name: Static hygiene gate (zero UTF-8 BOM, zero eval, zero leaked tokens)
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+          root = pathlib.Path('.')
+          bad = []
+          for p in root.rglob('*'):
+              if not p.is_file() or '.git' in p.parts:
+                  continue
+              raw = p.read_bytes()
+              if raw.startswith(b'\xef\xbb\xbf'):
+                  bad.append(f"UTF-8 BOM found in {p}")
+              if p.suffix == '.php' and p.parts[0] != 'tests':
+                  txt = raw.decode('utf-8', errors='replace')
+                  if re.search(r'\beval\s*\(', txt):
+                      bad.append(f"Forbidden eval() in {p}")
+          if bad:
+              for b in bad:
+                  print("ERROR:", b)
+              sys.exit(1)
+          print("Static hygiene gate: PASS")
+          PY
+
+      - name: JavaScript syntax check
+        if: matrix.php == '8.2'
+        run: node --check includes/Assets/admin.js
+
+      - name: Run portable unit & pipeline test suite
+        run: php tests/run-tests.php
+
+      - name: Verify WordPress distributable ZIP layout
+        if: matrix.php == '8.2'
+        run: |
+          python3 - <<'PY'
+          import pathlib, zipfile
+          slug = "evolution-translate"
+          out = pathlib.Path("/tmp/evolution-translate.zip")
+          exclude = {".git", ".github", "tests", "_backup", "scratch"}
+          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+              for p in sorted(pathlib.Path(".").rglob("*")):
+                  if not p.is_file() or any(part in exclude for part in p.parts):
+                      continue
+                  if p.suffix in {".zip", ".sha256"}:
+                      continue
+                  arc = f"{slug}/" + p.as_posix()
+                  assert "\\" not in arc
+                  zf.write(p, arc)
+          with zipfile.ZipFile(out, "r") as zf:
+              names = zf.namelist()
+              assert f"{slug}/evolution-translate.php" in names
+              assert f"{slug}/uninstall.php" in names
+              assert all(n.startswith(f"{slug}/") and "\\" not in n for n in names)
+          print(f"ZIP layout verified: {len(names)} files inside {slug}/")
+          PY

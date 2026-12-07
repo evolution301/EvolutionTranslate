@@ -1,0 +1,1100 @@
+<?php
+/**
+ * Non-destructive HTML5 lexical semantic extractor, <b1>/<a1> inline-tag reordering protocol,
+ * per-language media/PDF replacer, and O(1) hash replacement engine.
+ *
+ * @package EvolutionTranslate
+ */
+
+namespace EvolutionTranslate;
+
+defined( 'ABSPATH' ) || exit;
+
+final class DomExtractor {
+
+	/**
+	 * Void HTML elements that do not push onto the tag stack.
+	 *
+	 * @var array<string,bool>
+	 */
+	private static $voidTags = array(
+		'area' => true, 'base' => true, 'br' => true, 'col' => true, 'embed' => true,
+		'hr' => true, 'img' => true, 'input' => true, 'link' => true, 'meta' => true,
+		'param' => true, 'source' => true, 'track' => true, 'wbr' => true,
+	);
+
+	/**
+	 * Raw-text / non-translatable container tags whose inner text must never be altered.
+	 *
+	 * @var array<string,bool>
+	 */
+	private static $skipTags = array(
+		'script' => true, 'style' => true, 'noscript' => true, 'code' => true,
+		'pre' => true, 'svg' => true, 'math' => true, 'textarea' => true, 'template' => true,
+	);
+
+	/**
+	 * Inline phrasing tags eligible for Q11 `<b1>` / `<a1>` placeholder reordering inside compound sentence blocks.
+	 *
+	 * @var array<string,string>
+	 */
+	private static $inlineShortMap = array(
+		'strong' => 'b',
+		'b'      => 'b',
+		'em'     => 'em',
+		'i'      => 'em',
+		'a'      => 'a',
+		'span'   => 'span',
+		'u'      => 'u',
+		'mark'   => 'mark',
+		'small'  => 'small',
+		'sup'    => 'sup',
+		'sub'    => 'sub',
+		'abbr'   => 'abbr',
+	);
+
+	/**
+	 * Block regex pattern for compound inline-tag sentence extraction & rendering.
+	 */
+	const COMPOUND_BLOCK_REGEX = '#<(p|li|td|th|dd|dt|figcaption|blockquote|h[1-6])\b([^>]*)>([\s\S]*?)</\1>#i';
+
+	/**
+	 * Extract a complete Page Semantic Bundle from a live post/page (or raw HTML),
+	 * simultaneously updating `coverage.php` for the 95% Indexation Gate (Q7).
+	 *
+	 * @param int               $post_id  Post ID (0 for homepage/url).
+	 * @param string            $url      Optional explicit source URL.
+	 * @param array<int,string> $langs    Target languages to check dirty status against.
+	 * @param string            $raw_html Optional pre-supplied HTML (for unit tests / CLI).
+	 * @return array<string,mixed>
+	 */
+	public static function extractBundle( int $post_id = 0, string $url = '', array $langs = array(), string $raw_html = '' ): array {
+		$langs = $langs ? $langs : Options::targetLangs();
+		if ( 0 === $post_id && '' === $url ) {
+			$frontId = (int) get_option( 'page_on_front' );
+			if ( $frontId > 0 ) {
+				$post_id = $frontId;
+			}
+		}
+		if ( '' === $url ) {
+			$url = $post_id > 0 ? (string) get_permalink( $post_id ) : home_url( '/' );
+		}
+		$srcUrl = Router::urlForLang( $url, Router::sourceLang() );
+		$html   = '' !== $raw_html ? $raw_html : self::fetchSourceHtml( $srcUrl );
+
+		if ( '' === $html && $post_id > 0 ) {
+			$post = get_post( $post_id );
+			if ( $post ) {
+				$rmTitle = (string) get_post_meta( $post_id, 'rank_math_title', true );
+				$rmDesc  = (string) get_post_meta( $post_id, 'rank_math_description', true );
+				$title   = '' !== $rmTitle ? $rmTitle : $post->post_title;
+				$body    = apply_filters( 'the_content', $post->post_content );
+				$html    = '<!doctype html><html><head><title>' . esc_html( $title ) . '</title>'
+					. ( '' !== $rmDesc ? '<meta name="description" content="' . esc_attr( $rmDesc ) . '">' : '' )
+					. '</head><body><h1>' . esc_html( $post->post_title ) . '</h1>' . $body . '</body></html>';
+			}
+		}
+
+		$segments    = self::scanHtmlSegments( $html );
+		$mediaAssets = self::scanHtmlMedia( $html );
+		$gate        = (int) Options::get( 'indexation_gate_pct', 95 );
+
+		$langStatus = array();
+		foreach ( $langs as $l ) {
+			$map   = BundleStore::loadRenderMap( $l, $post_id );
+			$dirty = array();
+			$done  = 0;
+			foreach ( $segments as $hash => $seg ) {
+				if ( isset( $map[ $hash ] ) && '' !== trim( $map[ $hash ] ) ) {
+					++$done;
+				} elseif ( ! empty( $seg['leaf_hashes'] ) && self::areAllLeavesTranslated( $seg['leaf_hashes'], $map ) ) {
+					// Legacy TRP imported leaf-node translations cover 100% of this compound block!
+					++$done;
+				} else {
+					$dirty[] = $hash;
+				}
+			}
+			$total = count( $segments );
+			$pct   = $total > 0 ? round( ( $done / $total ) * 100, 1 ) : 100.0;
+			BundleStore::updateCoverage( $l, $post_id, $pct );
+
+			$langStatus[ $l ] = array(
+				'total'        => $total,
+				'translated'   => $done,
+				'dirty_count'  => count( $dirty ),
+				'coverage_pct' => $pct,
+				'indexable'    => ( $gate <= 0 || $pct >= (float) $gate ),
+				'dirty_hashes' => $dirty,
+			);
+		}
+
+		// Clean internal `leaf_hashes` helper field from external output list while keeping seg_hash/ctx/source.
+		$cleanSegments = array();
+		foreach ( $segments as $seg ) {
+			$cleanSegments[] = array(
+				'seg_hash' => $seg['seg_hash'],
+				'ctx'      => $seg['ctx'],
+				'track'    => in_array( $seg['ctx'], array( 'title', 'meta_desc', 'jsonld' ), true ) ? 'transcreation' : 'semantic',
+				'source'   => $seg['source'],
+			);
+		}
+
+		return array(
+			'post_id'             => $post_id,
+			'source_url'          => $srcUrl,
+			'source_lang'         => Router::sourceLang(),
+			'indexation_gate_pct' => $gate,
+			'brand_context'       => (string) Options::get( 'brand_context', '' ),
+			'protected'           => Glossary::protectedTerms(),
+			'segment_count'       => count( $cleanSegments ),
+			'segments'            => $cleanSegments,
+			'media_assets'        => $mediaAssets,
+			'lang_status'         => $langStatus,
+		);
+	}
+
+	/**
+	 * Check if every leaf fragment of a compound block already exists in `$map` (smooth TRP fallback).
+	 *
+	 * @param array<int,string>    $leafHashes Leaf SHA-1 list.
+	 * @param array<string,string> $map        Loaded render dictionary.
+	 */
+	private static function areAllLeavesTranslated( array $leafHashes, array $map ): bool {
+		if ( empty( $leafHashes ) ) {
+			return false;
+		}
+		foreach ( $leafHashes as $lh ) {
+			if ( ! isset( $map[ $lh ] ) || '' === trim( $map[ $lh ] ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Fetch clean unprefixed source-language HTML via local loopback (bypasses page cache optimizations).
+	 */
+	public static function fetchSourceHtml( string $srcUrl ): string {
+		$fetchUrl = add_query_arg(
+			array(
+				'noec'   => '1',
+				'noevot' => '1',
+			),
+			$srcUrl
+		);
+		$resp = wp_remote_get(
+			$fetchUrl,
+			array(
+				'timeout'   => 15,
+				'sslverify' => false,
+				'headers'   => array(
+					'User-Agent' => 'EvolutionTranslate-Extractor/' . EVOT_VERSION,
+				),
+			)
+		);
+		if ( is_wp_error( $resp ) || 200 !== (int) wp_remote_retrieve_response_code( $resp ) ) {
+			return '';
+		}
+		return (string) wp_remote_retrieve_body( $resp );
+	}
+
+	/**
+	 * Scan HTML for `<img src="...">` and downloadable `.pdf` links so Admin Studio can configure per-language overrides (Q13).
+	 *
+	 * @return array<int,array{media_type:string,source_url:string,label:string}>
+	 */
+	public static function scanHtmlMedia( string $html ): array {
+		$assets = array();
+		$seen   = array();
+		if ( '' === $html ) {
+			return $assets;
+		}
+
+		$bodyHtml = $html;
+		if ( preg_match( '#<body\b[^>]*>([\s\S]*)</body>#i', $html, $bm ) ) {
+			$bodyHtml = $bm[1];
+		}
+
+		// 1) PDF brochure / spec sheet links.
+		if ( preg_match_all( '#<a\b([^>]*\bhref\s*=\s*(["\'])([^"\']+\.pdf(?:\?[^"\']*)?)\2[^>]*)>(.*?)</a>#is', $bodyHtml, $pm, PREG_SET_ORDER ) ) {
+			foreach ( $pm as $m ) {
+				$u = trim( $m[3] );
+				if ( '' === $u || isset( $seen[ $u ] ) || 0 === strpos( $u, 'data:' ) ) {
+					continue;
+				}
+				$seen[ $u ] = true;
+				$lbl        = trim( wp_strip_all_tags( $m[4] ) );
+				$assets[]   = array(
+					'media_type' => 'pdf',
+					'source_url' => $u,
+					'label'      => '' !== $lbl ? $lbl : basename( (string) parse_url( $u, PHP_URL_PATH ) ),
+				);
+			}
+		}
+
+		// 2) Content images (`<img src="...">`).
+		if ( preg_match_all( '#<img\b([^>]*)>#is', $bodyHtml, $im ) ) {
+			foreach ( $im[1] as $attrs ) {
+				if ( ! preg_match( '#\bsrc\s*=\s*(["\'])([^"\']+)\1#i', $attrs, $sm ) ) {
+					continue;
+				}
+				$u = trim( $sm[2] );
+				if ( '' === $u || isset( $seen[ $u ] ) || 0 === strpos( $u, 'data:' ) ) {
+					continue;
+				}
+				$seen[ $u ] = true;
+				$alt        = '';
+				if ( preg_match( '#\balt\s*=\s*(["\'])(.*?)\1#is', $attrs, $am ) ) {
+					$alt = trim( $am[2] );
+				}
+				$assets[] = array(
+					'media_type' => 'image',
+					'source_url' => $u,
+					'label'      => '' !== $alt ? $alt : basename( (string) parse_url( $u, PHP_URL_PATH ) ),
+				);
+			}
+		}
+
+		return $assets;
+	}
+
+	/**
+	 * Try encoding a block element's inner HTML as a single Q11 compound sentence with `<b1>` / `<a1>` placeholders.
+	 *
+	 * Returns `null` if the block contains nested block elements, void media/inputs, scripts, or has no inline tags.
+	 *
+	 * @param string $innerHtml Raw inner HTML of `<p>`, `<li>`, `<td>`, `<h1-6>`, etc.
+	 * @return array{encoded:string,tag_map:array<string,array{open:string,close:string,tag:string}>,leaf_hashes:array<int,string>}|null
+	 */
+	public static function encodeInlineBlock( string $innerHtml ): ?array {
+		if ( false === strpos( $innerHtml, '<' ) ) {
+			return null;
+		}
+		if ( false !== stripos( $innerHtml, '<!--' ) ) {
+			return null;
+		}
+
+		$tokens     = preg_split( '/(<[^>]+>)/s', $innerHtml, -1, PREG_SPLIT_DELIM_CAPTURE );
+		$stack      = array();
+		$counters   = array();
+		$tagMap     = array();
+		$out            = '';
+		$leafHashes     = array();
+		$inlineSeen     = 0;
+		$outerTextFound = false;
+
+		foreach ( (array) $tokens as $tok ) {
+			if ( '' === $tok ) {
+				continue;
+			}
+			if ( '<' === $tok[0] ) {
+				// Closing tag.
+				if ( preg_match( '#^</\s*([a-zA-Z0-9:-]+)\s*>$#', $tok, $cm ) ) {
+					$tName = strtolower( $cm[1] );
+					if ( empty( $stack ) ) {
+						return null;
+					}
+					$top = array_pop( $stack );
+					if ( $top['tag'] !== $tName ) {
+						return null;
+					}
+					$out .= '</' . $top['id'] . '>';
+					continue;
+				}
+				// Opening tag: MUST be a non-self-closing whitelisted inline phrasing tag without `data-no-translate`.
+				if ( preg_match( '#^<\s*([a-zA-Z0-9:-]+)(\s[^>]*?)?(/?)>$#s', $tok, $om ) ) {
+					$tName       = strtolower( $om[1] );
+					$attrs       = isset( $om[2] ) ? $om[2] : '';
+					$selfClosing = ( '/' === $om[3] ) || isset( self::$voidTags[ $tName ] );
+					if ( $selfClosing || ! isset( self::$inlineShortMap[ $tName ] ) || self::hasNoTranslateAttr( $attrs ) ) {
+						return null;
+					}
+					$short              = self::$inlineShortMap[ $tName ];
+					$counters[ $short ] = ( $counters[ $short ] ?? 0 ) + 1;
+					$id                 = $short . $counters[ $short ];
+					$tagMap[ $id ]      = array(
+						'open'  => '<' . $tName . $attrs . '>',
+						'close' => '</' . $tName . '>',
+						'tag'   => $tName,
+					);
+					$stack[] = array(
+						'tag' => $tName,
+						'id'  => $id,
+					);
+					++$inlineSeen;
+					$out .= '<' . $id . '>';
+					continue;
+				}
+				return null;
+			}
+
+			// Visible text piece inside block.
+			$out .= $tok;
+			$ln   = BundleStore::normalize( $tok );
+			if ( '' !== $ln && ! Glossary::isNonTranslatableToken( $ln ) ) {
+				$leafHashes[] = sha1( $ln );
+				if ( empty( $stack ) ) {
+					$outerTextFound = true;
+				}
+			}
+		}
+
+		// Only use `<b1>`/`<a1>` compound block encoding when reordering is meaningful (>=2 inline tags OR text outside the single inline tag).
+		if ( ! empty( $stack ) || 0 === $inlineSeen || ( 1 === $inlineSeen && ! $outerTextFound ) ) {
+			return null;
+		}
+
+		// Require at least some real prose outside or across tags (if the entire block is just `<a href="...">Read</a>`, simple leaf is cleaner unless there's surrounding text or >=2 tags).
+		$plainNorm = BundleStore::normalize( wp_strip_all_tags( $innerHtml ) );
+		if ( '' === $plainNorm || Glossary::isNonTranslatableToken( $plainNorm ) ) {
+			return null;
+		}
+
+		// Normalize whitespace while keeping `<b1>` / `</b1>` tags intact!
+		$decoded = html_entity_decode( $out, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		$encoded = trim( (string) preg_replace( '/\s+/u', ' ', $decoded ) );
+		if ( '' === $encoded ) {
+			return null;
+		}
+
+		return array(
+			'encoded'     => $encoded,
+			'tag_map'     => $tagMap,
+			'leaf_hashes' => array_values( array_unique( $leafHashes ) ),
+		);
+	}
+
+	/**
+	 * Safely reconstruct HTML from a translated Q11 placeholder string (`<b1>...</b1>`, `<a1>...</a1>`).
+	 * Zero XSS: plain text is `esc_html()`-escaped, unknown tags are escaped as text, internal `<a href>` is localized,
+	 * and unclosed whitelisted placeholders are auto-closed in LIFO order.
+	 *
+	 * @param string                                                  $translated Translated string containing `<b1>`, `<a1>`, etc.
+	 * @param array<string,array{open:string,close:string,tag:string}> $tagMap     Original tag map from `encodeInlineBlock()`.
+	 * @param string                                                  $lang       Target language code.
+	 * @param string                                                  $homeHost   Site host for internal link localization.
+	 * @param bool                                                    $isRtl      Whether RTL `<bdi>` phone guard applies.
+	 */
+	public static function reconstructSafeInlineHtml(
+		string $translated,
+		array $tagMap,
+		string $lang,
+		string $homeHost,
+		bool $isRtl = false
+	): string {
+		$parts     = preg_split( '/(<\/?(?:b|em|a|span|u|mark|small|sup|sub|abbr)\d+>)/i', $translated, -1, PREG_SPLIT_DELIM_CAPTURE );
+		$openStack = array();
+		$openedSet = array();
+		$html      = '';
+
+		foreach ( (array) $parts as $piece ) {
+			if ( '' === $piece ) {
+				continue;
+			}
+			if ( preg_match( '/^<(\/?)((?:b|em|a|span|u|mark|small|sup|sub|abbr)\d+)>$/i', $piece, $pm ) ) {
+				$isClose = ( '/' === $pm[1] );
+				$id      = strtolower( $pm[2] );
+				if ( isset( $tagMap[ $id ] ) ) {
+					if ( ! $isClose && empty( $openedSet[ $id ] ) ) {
+						$openTag = $tagMap[ $id ]['open'];
+						if ( 'a' === $tagMap[ $id ]['tag'] && false === stripos( $openTag, 'data-evot-no-rewrite' ) ) {
+							$openTag = self::rewriteLinkAttr( $openTag, 'href', $lang, $homeHost );
+						}
+						$html             .= $openTag;
+						$openStack[]       = $id;
+						$openedSet[ $id ]  = true;
+						continue;
+					}
+					if ( $isClose && ! empty( $openStack ) && end( $openStack ) === $id ) {
+						array_pop( $openStack );
+						$html .= $tagMap[ $id ]['close'];
+						continue;
+					}
+					if ( $isClose && in_array( $id, $openStack, true ) ) {
+						// Gracefully unwind out-of-order nesting if an LLM crossed two inline tags.
+						while ( ! empty( $openStack ) ) {
+							$topId = array_pop( $openStack );
+							$html .= $tagMap[ $topId ]['close'];
+							if ( $topId === $id ) {
+								break;
+							}
+						}
+						continue;
+					}
+					// Duplicate or stray known placeholder tag: drop marker cleanly rather than printing raw `<b1>`.
+					continue;
+				}
+			}
+
+			$escaped = esc_html( $piece );
+			if ( $isRtl && false !== strpos( $escaped, '+' ) ) {
+				$escaped = (string) preg_replace( '/(\+\d[\d\s\-()]{6,20}\d)/u', '<bdi dir="ltr">$1</bdi>', $escaped );
+			}
+			$html .= $escaped;
+		}
+
+		// Auto-close any remaining open inline tags cleanly.
+		while ( ! empty( $openStack ) ) {
+			$topId = array_pop( $openStack );
+			$html .= $tagMap[ $topId ]['close'];
+		}
+
+		return $html;
+	}
+
+	/**
+	 * Scan HTML and return deduplicated translatable segments keyed by `seg_hash`.
+	 *
+	 * @return array<string,array{seg_hash:string,ctx:string,source:string,leaf_hashes?:array<int,string>}>
+	 */
+	public static function scanHtmlSegments( string $html ): array {
+		$out = array();
+		if ( '' === $html ) {
+			return $out;
+		}
+
+		$add = static function ( string $rawText, string $ctx, array $leafHashes = array(), bool $preNormalized = false ) use ( &$out ): void {
+			$norm = $preNormalized ? trim( $rawText ) : BundleStore::normalize( $rawText );
+			if ( '' === $norm || Glossary::isNonTranslatableToken( $norm ) ) {
+				return;
+			}
+			$h = sha1( $norm );
+			if ( ! isset( $out[ $h ] ) ) {
+				$out[ $h ] = array(
+					'seg_hash'    => $h,
+					'ctx'         => $ctx,
+					'source'      => $norm,
+					'leaf_hashes' => $leafHashes,
+				);
+			}
+		};
+
+		// 1) <title> (Track A: Transcreation)
+		if ( preg_match( '#<title\b[^>]*>(.*?)</title>#is', $html, $m ) ) {
+			$add( wp_strip_all_tags( $m[1] ), 'title' );
+		}
+
+		// 2) Meta description & OpenGraph title/description (Track A: Transcreation)
+		if ( preg_match_all( '#<meta\b[^>]+>#is', $html, $metas ) ) {
+			foreach ( $metas[0] as $tag ) {
+				if ( preg_match( '#\b(?:name|property)\s*=\s*(["\'])(description|og:title|og:description|twitter:title|twitter:description)\1#i', $tag, $nm )
+					&& preg_match( '#\bcontent\s*=\s*(["\'])(.*?)\1#is', $tag, $cm )
+				) {
+					$ctx = ( false !== stripos( $nm[2], 'title' ) ) ? 'title' : 'meta_desc';
+					$add( $cm[2], $ctx );
+				}
+			}
+		}
+
+		// 3) JSON-LD prose fields (`FAQPage`, `Product`, `BreadcrumbList` — Track A: Transcreation)
+		if ( Options::get( 'seo_translate_jsonld', 1 )
+			&& preg_match_all( '#<script\b[^>]*type\s*=\s*(["\'])application/ld\+json\1[^>]*>(.*?)</script>#is', $html, $lds )
+		) {
+			foreach ( $lds[2] as $jsonRaw ) {
+				$decoded = json_decode( trim( $jsonRaw ), true );
+				if ( is_array( $decoded ) ) {
+					self::collectJsonLdStrings( $decoded, $add );
+				}
+			}
+		}
+
+		// 4) Body scan: First extract Q11 compound inline-tag sentence blocks, masking their text from duplicate leaf extraction!
+		$bodyHtml = $html;
+		if ( preg_match( '#<body\b[^>]*>([\s\S]*)</body>#i', $html, $bm ) ) {
+			$bodyHtml = $bm[1];
+		}
+
+		$translateAlt = (bool) Options::get( 'seo_translate_alt', 1 );
+		$bodyForLeaf  = (string) preg_replace_callback(
+			self::COMPOUND_BLOCK_REGEX,
+			static function ( array $m ) use ( $add, $translateAlt ): string {
+				$tagName = strtolower( $m[1] );
+				$bAttrs  = $m[2];
+				$inner   = $m[3];
+				if ( self::hasNoTranslateAttr( $bAttrs ) ) {
+					return $m[0];
+				}
+				$enc = self::encodeInlineBlock( $inner );
+				if ( null === $enc ) {
+					return $m[0];
+				}
+				$add( $enc['encoded'], 'block', $enc['leaf_hashes'], true );
+
+				// Still harvest any `aria-label` / `title` attributes on inner inline tags before masking block prose.
+				if ( $translateAlt && preg_match_all( '#\b(alt|placeholder|aria-label)\s*=\s*(["\'])(.*?)\2#is', $inner, $am, PREG_SET_ORDER ) ) {
+					foreach ( $am as $attrMatch ) {
+						$add( $attrMatch[3], 'alt' === strtolower( $attrMatch[1] ) ? 'alt' : 'attr' );
+					}
+				}
+				return '<' . $tagName . $bAttrs . ' data-no-translate="1"></' . $tagName . '>';
+			},
+			$bodyHtml
+		);
+
+		// 5) Lexical scan for remaining leaf text nodes & attributes (`alt`, `placeholder`, `aria-label`, submit button `value`).
+		$tokens       = preg_split( '/(<[^>]+>)/s', $bodyForLeaf, -1, PREG_SPLIT_DELIM_CAPTURE );
+		$skipDepth    = 0;
+		$noTransStack = array();
+
+		foreach ( (array) $tokens as $tok ) {
+			if ( '' === $tok ) {
+				continue;
+			}
+			if ( '<' === $tok[0] ) {
+				if ( 0 === strpos( $tok, '<!--' ) || 0 === strpos( $tok, '<!' ) ) {
+					continue;
+				}
+				if ( preg_match( '#^</\s*([a-zA-Z0-9:-]+)#', $tok, $cm ) ) {
+					$tName = strtolower( $cm[1] );
+					if ( isset( self::$skipTags[ $tName ] ) && $skipDepth > 0 ) {
+						--$skipDepth;
+					}
+					if ( ! empty( $noTransStack ) && end( $noTransStack ) === $tName ) {
+						array_pop( $noTransStack );
+					}
+					continue;
+				}
+				if ( preg_match( '#^<\s*([a-zA-Z0-9:-]+)(.*?)(/?)>$#s', $tok, $om ) ) {
+					$tName       = strtolower( $om[1] );
+					$attrs       = $om[2];
+					$selfClosing = ( '/' === $om[3] ) || isset( self::$voidTags[ $tName ] );
+
+					if ( $skipDepth > 0 ) {
+						if ( ! $selfClosing && isset( self::$skipTags[ $tName ] ) ) {
+							++$skipDepth;
+						}
+						continue;
+					}
+
+					$isNoTrans = self::hasNoTranslateAttr( $attrs );
+					if ( ! $selfClosing ) {
+						if ( isset( self::$skipTags[ $tName ] ) ) {
+							++$skipDepth;
+							continue;
+						}
+						if ( $isNoTrans || ! empty( $noTransStack ) ) {
+							$noTransStack[] = $tName;
+							continue;
+						}
+					} elseif ( $isNoTrans || ! empty( $noTransStack ) ) {
+						continue;
+					}
+
+					if ( $translateAlt && preg_match_all( '#\b(alt|placeholder|aria-label)\s*=\s*(["\'])(.*?)\2#is', $attrs, $am, PREG_SET_ORDER ) ) {
+						foreach ( $am as $attrMatch ) {
+							$add( $attrMatch[3], 'alt' === strtolower( $attrMatch[1] ) ? 'alt' : 'attr' );
+						}
+					}
+					if ( 'input' === $tName && preg_match( '#\btype\s*=\s*(["\'])(?:submit|button)\1#i', $attrs )
+						&& preg_match( '#\bvalue\s*=\s*(["\'])(.*?)\1#is', $attrs, $vm )
+					) {
+						$add( $vm[2], 'attr' );
+					}
+				}
+				continue;
+			}
+
+			if ( $skipDepth > 0 || ! empty( $noTransStack ) ) {
+				continue;
+			}
+			$add( $tok, 'body' );
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Render a translated HTML page in O(1) hash lookups (~1-2 ms) with <b1>/<a1> tag reordering,
+	 * per-language media/PDF replacement, SEO/RTL guards, and link localization.
+	 */
+	public static function renderTranslatedPage( string $html, string $lang, int $post_id = 0 ): string {
+		$map      = BundleStore::loadRenderMap( $lang, $post_id );
+		$mediaMap = BundleStore::loadMediaMap( $lang, $post_id );
+		$isRtl    = Languages::isRtl( $lang ) && (bool) Options::get( 'rtl_auto_fix', 1 );
+		$info     = Languages::get( $lang );
+		$href     = $info ? (string) $info['href'] : $lang;
+
+		// 1) Ensure `<html lang="..." dir="...">`.
+		$html = (string) preg_replace_callback(
+			'#<html\b([^>]*)>#i',
+			static function ( array $m ) use ( $href, $isRtl ): string {
+				$a = preg_replace( '/\b(?:lang|dir)\s*=\s*(["\']).*?\1/i', '', $m[1] );
+				$a = trim( (string) preg_replace( '/\s+/', ' ', (string) $a ) );
+				return '<html lang="' . esc_attr( $href ) . '" dir="' . ( $isRtl ? 'rtl' : 'ltr' ) . '"' . ( '' !== $a ? ' ' . $a : '' ) . '>';
+			},
+			$html,
+			1
+		);
+
+		$lookup = static function ( string $raw, bool $preNormalized = false ) use ( $map ): ?string {
+			$norm = $preNormalized ? trim( $raw ) : BundleStore::normalize( $raw );
+			if ( '' === $norm ) {
+				return null;
+			}
+			$h = sha1( $norm );
+			return ( isset( $map[ $h ] ) && '' !== $map[ $h ] ) ? $map[ $h ] : null;
+		};
+
+		// 2) Replace `<title>` and meta descriptions.
+		if ( Options::get( 'seo_translate_meta', 1 ) && ! empty( $map ) ) {
+			$html = (string) preg_replace_callback(
+				'#(<title\b[^>]*>)(.*?)(</title>)#is',
+				static function ( array $m ) use ( $lookup ): string {
+					$tr = $lookup( wp_strip_all_tags( $m[2] ) );
+					return null !== $tr ? $m[1] . esc_html( $tr ) . $m[3] : $m[0];
+				},
+				$html,
+				1
+			);
+
+			$html = (string) preg_replace_callback(
+				'#<meta\b[^>]+>#is',
+				static function ( array $m ) use ( $lookup ): string {
+					$tag = $m[0];
+					if ( ! preg_match( '#\b(?:name|property)\s*=\s*(["\'])(description|og:title|og:description|twitter:title|twitter:description)\1#i', $tag ) ) {
+						return $tag;
+					}
+					return (string) preg_replace_callback(
+						'#(\bcontent\s*=\s*)(["\'])(.*?)\2#is',
+						static function ( array $cm ) use ( $lookup ): string {
+							$tr = $lookup( $cm[3] );
+							return null !== $tr ? $cm[1] . $cm[2] . esc_attr( $tr ) . $cm[2] : $cm[0];
+						},
+						$tag,
+						1
+					);
+				},
+				$html
+			);
+		}
+
+		// 3) Translate safe JSON-LD prose fields (`FAQPage`, `Product`, `BreadcrumbList`).
+		if ( Options::get( 'seo_translate_jsonld', 1 ) && ! empty( $map ) ) {
+			$html = (string) preg_replace_callback(
+				'#(<script\b[^>]*type\s*=\s*(["\'])application/ld\+json\2[^>]*>)(.*?)(</script>)#is',
+				static function ( array $m ) use ( $lookup, $lang ): string {
+					$decoded = json_decode( trim( $m[3] ), true );
+					if ( ! is_array( $decoded ) ) {
+						return $m[0];
+					}
+					$changed = self::translateJsonLdNode( $decoded, $lookup, $lang );
+					if ( ! $changed ) {
+						return $m[0];
+					}
+					return $m[1] . wp_json_encode( $decoded, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ) . $m[4];
+				},
+				$html
+			);
+		}
+
+		// 4) Split `<head>` and `<body>`.
+		$bodyPos = stripos( $html, '<body' );
+		if ( false === $bodyPos ) {
+			return $html;
+		}
+		$headPart = substr( $html, 0, $bodyPos );
+		$bodyPart = substr( $html, $bodyPos );
+
+		$home     = rtrim( (string) get_option( 'home' ), '/' );
+		$homeHost = strtolower( (string) parse_url( $home, PHP_URL_HOST ) );
+
+		// 4A) Q11 First-pass: Compound `<b1>` / `<a1>` block replacement (falls back cleanly to leaf walker if no block hash hit).
+		if ( ! empty( $map ) ) {
+			$bodyPart = (string) preg_replace_callback(
+				self::COMPOUND_BLOCK_REGEX,
+				static function ( array $m ) use ( $lookup, $lang, $homeHost, $isRtl ): string {
+					$tagName = $m[1];
+					$bAttrs  = $m[2];
+					$inner   = $m[3];
+					if ( self::hasNoTranslateAttr( $bAttrs ) ) {
+						return $m[0];
+					}
+					$enc = self::encodeInlineBlock( $inner );
+					if ( null === $enc ) {
+						return $m[0];
+					}
+					$tr = $lookup( $enc['encoded'], true );
+					if ( null === $tr ) {
+						// Miss at block level -> leave untouched so legacy leaf-node translations & link rewriter still apply!
+						return $m[0];
+					}
+					$rebuilt = self::reconstructSafeInlineHtml( $tr, $enc['tag_map'], $lang, $homeHost, $isRtl );
+					return '<' . $tagName . $bAttrs . '><!--evot_blk_on-->' . $rebuilt . '<!--evot_blk_off--></' . $tagName . '>';
+				},
+				$bodyPart
+			);
+		}
+
+		// 4B) Second-pass: Lexical walker for leaf text nodes, attributes, internal links & Q13 media/PDF overrides.
+		$tokens       = preg_split( '/(<[^>]+>)/s', $bodyPart, -1, PREG_SPLIT_DELIM_CAPTURE );
+		$skipDepth    = 0;
+		$inDoneBlock  = 0;
+		$noTransStack = array();
+		$translateAlt = (bool) Options::get( 'seo_translate_alt', 1 );
+		$outTokens    = array();
+
+		foreach ( (array) $tokens as $tok ) {
+			if ( '' === $tok ) {
+				continue;
+			}
+			if ( '<!--evot_blk_on-->' === $tok ) {
+				++$inDoneBlock;
+				continue;
+			}
+			if ( '<!--evot_blk_off-->' === $tok ) {
+				if ( $inDoneBlock > 0 ) {
+					--$inDoneBlock;
+				}
+				continue;
+			}
+			if ( '<' === $tok[0] ) {
+				if ( 0 === strpos( $tok, '<!--' ) || 0 === strpos( $tok, '<!' ) ) {
+					$outTokens[] = $tok;
+					continue;
+				}
+				if ( preg_match( '#^</\s*([a-zA-Z0-9:-]+)#', $tok, $cm ) ) {
+					$tName = strtolower( $cm[1] );
+					if ( isset( self::$skipTags[ $tName ] ) && $skipDepth > 0 ) {
+						--$skipDepth;
+					}
+					if ( ! empty( $noTransStack ) && end( $noTransStack ) === $tName ) {
+						array_pop( $noTransStack );
+					}
+					$outTokens[] = $tok;
+					continue;
+				}
+				if ( preg_match( '#^(<\s*([a-zA-Z0-9:-]+))(.*?)(/?>)$#s', $tok, $om ) ) {
+					$openStart   = $om[1];
+					$tName       = strtolower( $om[2] );
+					$attrs       = $om[3];
+					$openEnd     = $om[4];
+					$selfClosing = ( '/>' === $openEnd ) || isset( self::$voidTags[ $tName ] );
+
+					if ( $skipDepth > 0 ) {
+						if ( ! $selfClosing && isset( self::$skipTags[ $tName ] ) ) {
+							++$skipDepth;
+						}
+						$outTokens[] = $tok;
+						continue;
+					}
+
+					$isNoTrans = self::hasNoTranslateAttr( $attrs );
+
+					// Q13: Per-language image (`<img>`) or PDF brochure (`<a href="...pdf">`) replacement.
+					if ( ! empty( $mediaMap ) ) {
+						if ( 'img' === $tName ) {
+							$attrs = self::applyImageOverride( $attrs, $mediaMap );
+						} elseif ( 'a' === $tName ) {
+							$attrs = self::applyPdfOverride( $attrs, $mediaMap );
+						}
+					}
+
+					// Rewrite internal `<a href="...">` & `<form action="...">` (skipping blocks already rewritten by `reconstructSafeInlineHtml`).
+					if ( 0 === $inDoneBlock && in_array( $tName, array( 'a', 'form' ), true ) && false === stripos( $attrs, 'data-evot-no-rewrite' ) ) {
+						$attrName = ( 'a' === $tName ) ? 'href' : 'action';
+						$attrs    = self::rewriteLinkAttr( $attrs, $attrName, $lang, $homeHost );
+					}
+
+					if ( ! $selfClosing ) {
+						if ( isset( self::$skipTags[ $tName ] ) ) {
+							++$skipDepth;
+							$outTokens[] = $openStart . $attrs . $openEnd;
+							continue;
+						}
+						if ( $isNoTrans || ! empty( $noTransStack ) ) {
+							$noTransStack[] = $tName;
+							$outTokens[]    = $openStart . $attrs . $openEnd;
+							continue;
+						}
+					} elseif ( $isNoTrans || ! empty( $noTransStack ) ) {
+						$outTokens[] = $openStart . $attrs . $openEnd;
+						continue;
+					}
+
+					if ( $translateAlt && ! empty( $map ) && false !== stripos( $attrs, '=' ) ) {
+						$attrs = (string) preg_replace_callback(
+							'#(\b(?:alt|placeholder|aria-label)\s*=\s*)(["\'])(.*?)\2#is',
+							static function ( array $am ) use ( $lookup ): string {
+								$tr = $lookup( $am[3] );
+								return null !== $tr ? $am[1] . $am[2] . esc_attr( $tr ) . $am[2] : $am[0];
+							},
+							$attrs
+						);
+					}
+
+					if ( 'input' === $tName && ! empty( $map ) && preg_match( '#\btype\s*=\s*(["\'])(?:submit|button)\1#i', $attrs ) ) {
+						$attrs = (string) preg_replace_callback(
+							'#(\bvalue\s*=\s*)(["\'])(.*?)\2#is',
+							static function ( array $vm ) use ( $lookup ): string {
+								$tr = $lookup( $vm[3] );
+								return null !== $tr ? $vm[1] . $vm[2] . esc_attr( $tr ) . $vm[2] : $vm[0];
+							},
+							$attrs
+						);
+					}
+
+					$outTokens[] = $openStart . $attrs . $openEnd;
+					continue;
+				}
+				$outTokens[] = $tok;
+				continue;
+			}
+
+			// Text node.
+			if ( $skipDepth > 0 || $inDoneBlock > 0 || ! empty( $noTransStack ) || '' === trim( $tok ) ) {
+				$outTokens[] = $tok;
+				continue;
+			}
+
+			$lead  = '';
+			$trail = '';
+			if ( preg_match( '/^(\s+)([\s\S]*?)(\s*)$/u', $tok, $wm ) ) {
+				$lead  = $wm[1];
+				$trail = $wm[3];
+			} elseif ( preg_match( '/^([\s\S]*?)(\s+)$/u', $tok, $wm2 ) ) {
+				$trail = $wm2[2];
+			}
+
+			$tr = ! empty( $map ) ? $lookup( $tok ) : null;
+			if ( null !== $tr ) {
+				$rendered = esc_html( $tr );
+			} else {
+				$rendered = $tok;
+				$lead     = '';
+				$trail    = '';
+			}
+
+			if ( $isRtl && false !== strpos( $rendered, '+' ) ) {
+				$rendered = (string) preg_replace(
+					'/(\+\d[\d\s\-()]{6,20}\d)/u',
+					'<bdi dir="ltr">$1</bdi>',
+					$rendered
+				);
+			}
+
+			$outTokens[] = $lead . $rendered . $trail;
+		}
+
+		return $headPart . implode( '', $outTokens );
+	}
+
+	/**
+	 * Resolve a media map match by exact URL or URL path.
+	 *
+	 * @param string               $rawUrl   Raw attribute URL.
+	 * @param array<string,string> $mediaMap Loaded media map.
+	 */
+	private static function matchMediaOverride( string $rawUrl, array $mediaMap ): ?string {
+		$u = trim( $rawUrl );
+		if ( '' === $u ) {
+			return null;
+		}
+		if ( isset( $mediaMap[ $u ] ) ) {
+			return $mediaMap[ $u ];
+		}
+		$path = (string) parse_url( $u, PHP_URL_PATH );
+		if ( '' !== $path && isset( $mediaMap[ $path ] ) ) {
+			return $mediaMap[ $path ];
+		}
+		foreach ( $mediaMap as $k => $v ) {
+			if ( '' !== $path && (string) parse_url( $k, PHP_URL_PATH ) === $path ) {
+				return $v;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Swap `<img src="...">` (and strip stale English `srcset`) when a localized image override exists (Q13).
+	 *
+	 * @param string               $attrs    Image tag attributes.
+	 * @param array<string,string> $mediaMap Media replacement map.
+	 */
+	private static function applyImageOverride( string $attrs, array $mediaMap ): string {
+		if ( ! preg_match( '#\bsrc\s*=\s*(["\'])([^"\']+)\1#i', $attrs, $m ) ) {
+			return $attrs;
+		}
+		$replacement = self::matchMediaOverride( $m[2], $mediaMap );
+		if ( null === $replacement ) {
+			return $attrs;
+		}
+		$attrs = (string) preg_replace( '#\bsrcset\s*=\s*(["\']).*?\1#is', '', $attrs );
+		$attrs = (string) preg_replace( '#\bdata-srcset\s*=\s*(["\']).*?\1#is', '', $attrs );
+		return (string) preg_replace(
+			'#(\bsrc\s*=\s*)(["\'])([^"\']+)\2#i',
+			'$1$2' . esc_url( $replacement ) . '$2',
+			$attrs,
+			1
+		);
+	}
+
+	/**
+	 * Swap `<a href="...pdf">` when a localized PDF brochure override exists (Q13).
+	 *
+	 * @param string               $attrs    Anchor tag attributes.
+	 * @param array<string,string> $mediaMap Media replacement map.
+	 */
+	private static function applyPdfOverride( string $attrs, array $mediaMap ): string {
+		if ( ! preg_match( '#\bhref\s*=\s*(["\'])([^"\']+)\1#i', $attrs, $m ) ) {
+			return $attrs;
+		}
+		$replacement = self::matchMediaOverride( $m[2], $mediaMap );
+		if ( null === $replacement ) {
+			return $attrs;
+		}
+		$replaced = (string) preg_replace(
+			'#(\bhref\s*=\s*)(["\'])([^"\']+)\2#i',
+			'$1$2' . esc_url( $replacement ) . '$2',
+			$attrs,
+			1
+		);
+		return $replaced . ' data-evot-no-rewrite="1"';
+	}
+
+	/**
+	 * Check if an HTML tag's attributes explicitly opt out of translation.
+	 */
+	private static function hasNoTranslateAttr( string $attrs ): bool {
+		if ( '' === $attrs ) {
+			return false;
+		}
+		if ( preg_match( '#\b(?:data-no-translate|data-evot-ignore)\b#i', $attrs ) ) {
+			return true;
+		}
+		if ( preg_match( '#\btranslate\s*=\s*(["\']?)no\1#i', $attrs ) ) {
+			return true;
+		}
+		if ( preg_match( '#\bclass\s*=\s*(["\'])[^"\']*\b(?:notranslate|evot-switcher|trp-language-switcher)\b[^"\']*\1#i', $attrs ) ) {
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Rewrite internal same-host `href` / `action` attribute to include `/<lang>/`.
+	 */
+	public static function rewriteLinkAttr( string $attrs, string $attrName, string $lang, string $homeHost ): string {
+		return (string) preg_replace_callback(
+			'#(\b' . preg_quote( $attrName, '#' ) . '\s*=\s*)(["\'])(.*?)\2#is',
+			static function ( array $m ) use ( $lang, $homeHost ): string {
+				$raw = trim( $m[3] );
+				if ( '' === $raw || '#' === $raw[0] || 0 === strpos( $raw, '?' ) ) {
+					return $m[0];
+				}
+				if ( preg_match( '#^(mailto:|tel:|javascript:|data:|whatsapp:)#i', $raw ) ) {
+					return $m[0];
+				}
+				if ( 0 === strpos( $raw, '//' ) || preg_match( '#^https?://#i', $raw ) ) {
+					$h = strtolower( (string) parse_url( $raw, PHP_URL_HOST ) );
+					if ( '' === $h || $h !== $homeHost ) {
+						return $m[0];
+					}
+				} elseif ( '/' !== $raw[0] ) {
+					return $m[0];
+				}
+				$localized = Router::urlForLang( $raw, $lang );
+				return $m[1] . $m[2] . esc_attr( $localized ) . $m[2];
+			},
+			$attrs,
+			1
+		);
+	}
+
+	/**
+	 * Recursively collect safe prose strings from JSON-LD (`FAQPage`, `Product`, `BreadcrumbList`).
+	 *
+	 * @param array<string,mixed> $node JSON-LD array.
+	 * @param callable            $add  Collector callback.
+	 */
+	private static function collectJsonLdStrings( array $node, callable $add ): void {
+		if ( isset( $node['@graph'] ) && is_array( $node['@graph'] ) ) {
+			foreach ( $node['@graph'] as $child ) {
+				if ( is_array( $child ) ) {
+					self::collectJsonLdStrings( $child, $add );
+				}
+			}
+			return;
+		}
+
+		$types = isset( $node['@type'] ) ? (array) $node['@type'] : array();
+		if ( array_intersect( $types, array( 'Question', 'Answer', 'Product', 'ListItem', 'WebPage', 'AboutPage', 'FAQPage' ) ) ) {
+			foreach ( array( 'name', 'description', 'text', 'headline' ) as $field ) {
+				if ( isset( $node[ $field ] ) && is_string( $node[ $field ] ) ) {
+					$add( wp_strip_all_tags( $node[ $field ] ), 'jsonld' );
+				}
+			}
+		}
+
+		foreach ( array( 'mainEntity', 'acceptedAnswer', 'itemListElement', 'additionalProperty' ) as $subKey ) {
+			if ( isset( $node[ $subKey ] ) && is_array( $node[ $subKey ] ) ) {
+				foreach ( $node[ $subKey ] as $k => $v ) {
+					if ( is_int( $k ) && is_array( $v ) ) {
+						self::collectJsonLdStrings( $v, $add );
+					}
+				}
+				if ( isset( $node[ $subKey ]['@type'] ) ) {
+					self::collectJsonLdStrings( $node[ $subKey ], $add );
+				}
+			}
+		}
+	}
+
+	/**
+	 * Recursively translate safe JSON-LD prose fields in place.
+	 *
+	 * @param array<string,mixed> $node   JSON-LD node by reference.
+	 * @param callable            $lookup Hash lookup function.
+	 * @param string              $lang   Target language.
+	 */
+	private static function translateJsonLdNode( array &$node, callable $lookup, string $lang ): bool {
+		$changed = false;
+
+		if ( isset( $node['@graph'] ) && is_array( $node['@graph'] ) ) {
+			foreach ( $node['@graph'] as &$child ) {
+				if ( is_array( $child ) && self::translateJsonLdNode( $child, $lookup, $lang ) ) {
+					$changed = true;
+				}
+			}
+			unset( $child );
+			return $changed;
+		}
+
+		if ( isset( $node['inLanguage'] ) && is_string( $node['inLanguage'] ) ) {
+			$info               = Languages::get( $lang );
+			$node['inLanguage'] = $info ? $info['href'] : $lang;
+			$changed            = true;
+		}
+
+		$types = isset( $node['@type'] ) ? (array) $node['@type'] : array();
+		if ( array_intersect( $types, array( 'Question', 'Answer', 'Product', 'ListItem', 'WebPage', 'AboutPage', 'FAQPage' ) ) ) {
+			foreach ( array( 'name', 'description', 'text', 'headline' ) as $field ) {
+				if ( isset( $node[ $field ] ) && is_string( $node[ $field ] ) ) {
+					$tr = $lookup( wp_strip_all_tags( $node[ $field ] ) );
+					if ( null !== $tr ) {
+						$node[ $field ] = $tr;
+						$changed        = true;
+					}
+				}
+			}
+		}
+
+		foreach ( array( 'mainEntity', 'acceptedAnswer', 'itemListElement', 'additionalProperty' ) as $subKey ) {
+			if ( isset( $node[ $subKey ] ) && is_array( $node[ $subKey ] ) ) {
+				if ( isset( $node[ $subKey ]['@type'] ) ) {
+					if ( self::translateJsonLdNode( $node[ $subKey ], $lookup, $lang ) ) {
+						$changed = true;
+					}
+				} else {
+					foreach ( $node[ $subKey ] as &$item ) {
+						if ( is_array( $item ) && self::translateJsonLdNode( $item, $lookup, $lang ) ) {
+							$changed = true;
+						}
+					}
+					unset( $item );
+				}
+			}
+		}
+
+		return $changed;
+	}
+}

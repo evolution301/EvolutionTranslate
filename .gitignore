@@ -1,0 +1,20 @@
+# OS & IDE
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Temp, backups & build artifacts
+*.bak
+*.bak-*
+*.tmp
+*.log
+_backup/
+scratch/
+vendor/
+node_modules/
+*.zip
+*.sha256

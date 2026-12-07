@@ -1,0 +1,570 @@
+/* EvolutionTranslate v1.0.0 — VI 2.0 Admin Console Controller (Zero external deps) */
+(function () {
+  'use strict';
+
+  var cfg = window.EVOT_ADMIN || {};
+  var state = {
+    pages: [],
+    curPostId: parseInt(cfg.initPostId, 10) || 0,
+    curLang: (cfg.targetLangs && cfg.targetLangs[0]) ? cfg.targetLangs[0] : 'es',
+    subTab: 'segments',
+    inspector: null,
+    feOpen: false,
+    feLang: cfg.sourceLang || 'en'
+  };
+
+  function toast(msg) {
+    var el = document.getElementById('evotToast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('is-on');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function () { el.classList.remove('is-on'); }, 2600);
+  }
+
+  function api(path, method, body) {
+    var opts = {
+      method: method || 'GET',
+      headers: {
+        'X-WP-Nonce': cfg.nonce || '',
+        'Content-Type': 'application/json'
+      },
+      credentials: 'same-origin'
+    };
+    if (body) opts.body = JSON.stringify(body);
+    return fetch((cfg.restUrl || '') + path, opts).then(function (r) { return r.json(); });
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  /* --------------------------------------------------------------------------
+     1. modern-web-guidance `tabs` (Apple Segmented Pill Track + hidden="until-found")
+     -------------------------------------------------------------------------- */
+  function activateTab(tabKey, focusBtn) {
+    var tabs = document.querySelectorAll('.evos-tab');
+    for (var i = 0; i < tabs.length; i++) {
+      var t = tabs[i];
+      var match = t.getAttribute('data-tab') === tabKey;
+      t.setAttribute('aria-selected', match ? 'true' : 'false');
+      t.setAttribute('tabindex', match ? '0' : '-1');
+      if (match) {
+        t.setAttribute('focusgroupstart', '');
+        if (focusBtn) t.focus();
+      } else {
+        t.removeAttribute('focusgroupstart');
+      }
+      var panelId = t.getAttribute('aria-controls');
+      var panel = panelId ? document.getElementById(panelId) : null;
+      if (panel) {
+        if (match) panel.removeAttribute('hidden');
+        else panel.setAttribute('hidden', 'until-found');
+      }
+    }
+    try {
+      var u = new URL(window.location.href);
+      u.searchParams.set('tab', tabKey);
+      window.history.replaceState({}, '', u.toString());
+    } catch (e) {}
+
+    if (tabKey === 'studio' && !state.pages.length) {
+      loadStudioPages('');
+    }
+  }
+
+  function initTabs() {
+    var tablist = document.querySelector('.evos-tablist');
+    if (!tablist) return;
+
+    tablist.addEventListener('click', function (e) {
+      var btn = e.target.closest('.evos-tab');
+      if (btn) activateTab(btn.getAttribute('data-tab'), false);
+    });
+
+    tablist.addEventListener('keydown', function (e) {
+      var tabs = Array.prototype.slice.call(tablist.querySelectorAll('.evos-tab'));
+      var idx = tabs.indexOf(document.activeElement);
+      if (idx < 0) return;
+      var next = -1;
+      if (e.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = tabs.length - 1;
+      if (next >= 0) {
+        e.preventDefault();
+        activateTab(tabs[next].getAttribute('data-tab'), true);
+      }
+    });
+
+    // Sync browser Ctrl+F `beforematch` reveal on `hidden="until-found"` panels.
+    var panels = document.querySelectorAll('.evos-tabpanel');
+    for (var i = 0; i < panels.length; i++) {
+      (function (panel) {
+        panel.addEventListener('beforematch', function () {
+          var id = panel.id.replace('evot-panel-', '');
+          activateTab(id, false);
+        });
+      })(panels[i]);
+    }
+
+    if (cfg.initTab === 'studio') loadStudioPages('');
+  }
+
+  /* --------------------------------------------------------------------------
+     2. P07=V3 Three-Column Translation & Media/PDF Override Studio
+     -------------------------------------------------------------------------- */
+  function loadStudioPages(query) {
+    var listEl = document.getElementById('evotStudioPageList');
+    if (!listEl) return;
+    api('/pages?limit=50&search=' + encodeURIComponent(query || '')).then(function (res) {
+      if (!res || !res.ok) {
+        listEl.innerHTML = '<div class="evos-muted">加载页面失败</div>';
+        return;
+      }
+      state.pages = res.items || [];
+      renderStudioPageList();
+      if (!state.curPostId && state.pages.length) {
+        selectStudioPost(state.pages[0].post_id);
+      } else if (state.curPostId) {
+        loadInspector(state.curPostId, state.curLang);
+      }
+    });
+  }
+
+  function renderStudioPageList() {
+    var listEl = document.getElementById('evotStudioPageList');
+    if (!listEl) return;
+    if (!state.pages.length) {
+      listEl.innerHTML = '<div class="evos-muted" style="padding:10px 4px;">暂无已发布页面或文章</div>';
+      return;
+    }
+    listEl.innerHTML = state.pages.map(function (p) {
+      var lObj = (p.languages && p.languages[state.curLang]) ? p.languages[state.curLang] : { coverage_pct: 0, indexable: false };
+      var act = p.post_id === state.curPostId ? ' is-active' : '';
+      var dotCls = lObj.indexable ? 'evos-dot--ok' : 'evos-dot--warn';
+      return '<div class="evos-pg-item' + act + '" data-pick-post="' + p.post_id + '">'
+        + '<div style="font-weight:600;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(p.title) + '</div>'
+        + '<div class="evos-flex-between evos-mt-6">'
+        + '<span class="evos-mono evos-muted" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(p.path || '/') + '</span>'
+        + '<span class="evos-chip evos-chip--xs"><span class="evos-dot ' + dotCls + '"></span>' + esc(lObj.coverage_pct) + '%</span>'
+        + '</div></div>';
+    }).join('');
+  }
+
+  function selectStudioPost(postId) {
+    state.curPostId = postId;
+    renderStudioPageList();
+    loadInspector(postId, state.curLang);
+  }
+
+  function loadInspector(postId, lang) {
+    var bodyEl = document.getElementById('evotStudioEditorBody');
+    var saveBtn = document.getElementById('evotBtnSaveStudio');
+    if (!bodyEl) return;
+    bodyEl.innerHTML = '<div class="evos-empty">正在提取整页语义结构与 &lt;b1&gt;/&lt;a1&gt; 块级占位符...</div>';
+    if (saveBtn) saveBtn.disabled = true;
+
+    api('/inspector?post_id=' + postId + '&lang=' + encodeURIComponent(lang)).then(function (res) {
+      if (!res || !res.ok) {
+        bodyEl.innerHTML = '<div class="evos-empty">提取失败，请检查站点回环访问。</div>';
+        return;
+      }
+      state.inspector = res;
+      if (saveBtn) saveBtn.disabled = false;
+      renderInspectorView();
+    });
+  }
+
+  function renderInspectorView() {
+    var ins = state.inspector;
+    if (!ins) return;
+    var titleEl = document.getElementById('evotStudioCurTitle');
+    var urlEl = document.getElementById('evotStudioCurUrl');
+    var gateEl = document.getElementById('evotStudioGateChip');
+    var skuEl = document.getElementById('evotStudioSkuCloud');
+    var prevLnk = document.getElementById('evotStudioPreviewLink');
+    var bodyEl = document.getElementById('evotStudioEditorBody');
+
+    if (titleEl) titleEl.textContent = '② ' + ins.lang.toUpperCase() + ' 整页双语精校';
+    if (urlEl) urlEl.textContent = ins.target_url || '';
+    if (prevLnk && ins.target_url) prevLnk.href = ins.target_url;
+
+    var st = ins.lang_status || { coverage_pct: 0, indexable: false };
+    if (gateEl) {
+      gateEl.innerHTML = '<span class="evos-chip"><span class="evos-dot ' + (st.indexable ? 'evos-dot--ok' : 'evos-dot--warn') + '"></span>'
+        + esc(st.coverage_pct || 0) + '% · ' + (st.indexable ? '已达标开放 Sitemap' : '门禁保护 noindex') + '</span>';
+    }
+    if (skuEl) {
+      var hits = ins.glossary_hit || [];
+      skuEl.innerHTML = hits.length
+        ? hits.map(function (h) { return '<span class="evos-chip evos-chip--xs evos-mono">' + esc(h) + '</span>'; }).join('')
+        : '<span class="evos-muted" style="font-size:12px;">本页无特殊型号锁</span>';
+    }
+
+    if (state.subTab === 'media') {
+      var media = ins.media || [];
+      if (!media.length) {
+        bodyEl.innerHTML = '<div class="evos-empty">本页未检测到可替换的图片或 .pdf 附件下载链接。</div>';
+        return;
+      }
+      bodyEl.innerHTML = media.map(function (m, idx) {
+        return '<div class="evos-seg-card">'
+          + '<div class="evos-flex-between"><strong style="font-size:12.5px;">[' + esc(m.media_type.toUpperCase()) + '] ' + esc(m.label) + '</strong><span class="evos-muted" style="font-size:11px;">留空即共享原文件</span></div>'
+          + '<div class="evos-mono evos-muted" style="font-size:11px;margin:4px 0;">原文件：' + esc(m.source_url) + '</div>'
+          + '<input type="url" class="evos-input evos-mono" data-media-idx="' + idx + '" placeholder="粘贴 ' + esc(ins.lang.toUpperCase()) + ' 专属替换文件 URL..." value="' + esc(m.target_url) + '" />'
+          + '</div>';
+      }).join('');
+      return;
+    }
+
+    var rows = ins.rows || [];
+    if (!rows.length) {
+      bodyEl.innerHTML = '<div class="evos-empty">本页无可提取文本段落。</div>';
+      return;
+    }
+
+    bodyEl.innerHTML = rows.map(function (r, idx) {
+      var isTitle = r.ctx === 'title';
+      var isMeta = r.ctx === 'meta_desc';
+      var cap = isTitle ? 65 : (isMeta ? 158 : 0);
+      var curLen = (r.translated || '').length;
+      var badge = isTitle ? 'SEO Title (母语重构)' : (isMeta ? 'Meta Description' : (r.ctx === 'block' ? '整句块 (<b1>/<a1> 语序重排)' : r.ctx.toUpperCase()));
+      var lockLbl = r.status >= 2 ? '已永久锁' : 'AI 译稿';
+
+      return '<div class="evos-seg-card">'
+        + '<div class="evos-flex-between" style="margin-bottom:5px;">'
+        + '<span class="evos-chip evos-chip--xs evos-mono">' + esc(badge) + '</span>'
+        + '<div style="display:flex;align-items:center;gap:8px;">'
+        + (cap ? '<span class="evos-mono" id="evotCnt-' + idx + '" style="font-size:11px;color:' + (curLen <= cap ? 'var(--evos-dot-ok)' : 'var(--evos-dot-warn)') + ';">' + curLen + ' / ' + cap + '</span>' : '')
+        + '<label style="font-size:11.5px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" data-lock-idx="' + idx + '" ' + (r.status >= 2 ? 'checked' : '') + ' /> ' + lockLbl + '</label>'
+        + '</div></div>'
+        + '<div style="font-size:12px;color:var(--evos-ink-muted);margin-bottom:6px;word-break:break-word;">EN: ' + esc(r.source) + '</div>'
+        + '<textarea rows="' + (isMeta || r.source.length > 90 ? 2 : 1) + '" class="evos-textarea" data-seg-idx="' + idx + '" data-cap="' + cap + '">' + esc(r.translated) + '</textarea>'
+        + '</div>';
+    }).join('');
+  }
+
+  function saveStudioCurrent() {
+    var ins = state.inspector;
+    if (!ins) return;
+    var btn = document.getElementById('evotBtnSaveStudio');
+    if (btn) btn.disabled = true;
+
+    if (state.subTab === 'media') {
+      var inputs = document.querySelectorAll('[data-media-idx]');
+      var items = [];
+      for (var i = 0; i < inputs.length; i++) {
+        var idx = parseInt(inputs[i].getAttribute('data-media-idx'), 10);
+        var row = ins.media[idx];
+        if (row) {
+          items.push({
+            source_url: row.source_url,
+            target_url: inputs[i].value.trim(),
+            media_type: row.media_type
+          });
+        }
+      }
+      api('/media', 'POST', { lang: ins.lang, post_id: ins.post_id, items: items }).then(function (res) {
+        if (btn) btn.disabled = false;
+        if (res && res.ok) {
+          toast('已保存媒体/PDF 替换并刷新页面缓存！');
+          loadInspector(ins.post_id, ins.lang);
+        } else {
+          toast('保存失败');
+        }
+      });
+      return;
+    }
+
+    var areas = document.querySelectorAll('[data-seg-idx]');
+    var segs = [];
+    for (var j = 0; j < areas.length; j++) {
+      var sIdx = parseInt(areas[j].getAttribute('data-seg-idx'), 10);
+      var r = ins.rows[sIdx];
+      var lockChk = document.querySelector('[data-lock-idx="' + sIdx + '"]');
+      var val = areas[j].value.trim();
+      if (r && val !== '') {
+        segs.push({
+          seg_hash: r.seg_hash,
+          ctx: r.ctx,
+          source: r.source,
+          translated: val,
+          status: (lockChk && lockChk.checked) ? 2 : 1
+        });
+      }
+    }
+
+    api('/push', 'POST', { lang: ins.lang, post_id: ins.post_id, status: 2, force_overwrite: true, segments: segs }).then(function (res) {
+      if (btn) btn.disabled = false;
+      if (res && res.ok) {
+        toast('已保存 ' + res.total_saved + ' 段译文、重算 95% 门禁并刷新缓存！');
+        loadStudioPages(document.getElementById('evotStudioSearch') ? document.getElementById('evotStudioSearch').value : '');
+      } else {
+        toast('保存失败');
+      }
+    });
+  }
+
+  function initStudioEvents() {
+    var listEl = document.getElementById('evotStudioPageList');
+    if (listEl) {
+      listEl.addEventListener('click', function (e) {
+        var card = e.target.closest('[data-pick-post]');
+        if (card) selectStudioPost(parseInt(card.getAttribute('data-pick-post'), 10));
+      });
+    }
+
+    var pills = document.getElementById('evotStudioLangPills');
+    if (pills) {
+      pills.addEventListener('click', function (e) {
+        var b = e.target.closest('[data-studio-lang]');
+        if (!b) return;
+        state.curLang = b.getAttribute('data-studio-lang');
+        var all = pills.querySelectorAll('.evos-lang-pill');
+        for (var i = 0; i < all.length; i++) all[i].classList.toggle('is-active', all[i] === b);
+        renderStudioPageList();
+        if (state.curPostId) loadInspector(state.curPostId, state.curLang);
+      });
+    }
+
+    document.querySelectorAll('[data-studio-sub]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        state.subTab = b.getAttribute('data-studio-sub');
+        document.querySelectorAll('[data-studio-sub]').forEach(function (x) { x.classList.toggle('is-on', x === b); });
+        renderInspectorView();
+      });
+    });
+
+    var editorBody = document.getElementById('evotStudioEditorBody');
+    if (editorBody) {
+      editorBody.addEventListener('input', function (e) {
+        var ta = e.target;
+        if (!ta || !ta.hasAttribute('data-seg-idx')) return;
+        var cap = parseInt(ta.getAttribute('data-cap'), 10) || 0;
+        if (cap > 0) {
+          var idx = ta.getAttribute('data-seg-idx');
+          var cntEl = document.getElementById('evotCnt-' + idx);
+          if (cntEl) {
+            cntEl.textContent = ta.value.length + ' / ' + cap;
+            cntEl.style.color = ta.value.length <= cap ? 'var(--evos-dot-ok)' : 'var(--evos-dot-warn)';
+          }
+        }
+      });
+    }
+
+    var searchIn = document.getElementById('evotStudioSearch');
+    if (searchIn) {
+      var timer = null;
+      searchIn.addEventListener('input', function () {
+        clearTimeout(timer);
+        timer = setTimeout(function () { loadStudioPages(searchIn.value); }, 260);
+      });
+    }
+
+    var saveBtn = document.getElementById('evotBtnSaveStudio');
+    if (saveBtn) saveBtn.addEventListener('click', saveStudioCurrent);
+
+    document.addEventListener('keydown', function (e) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        var studioPanel = document.getElementById('evot-panel-studio');
+        if (studioPanel && !studioPanel.hasAttribute('hidden') && state.inspector) {
+          e.preventDefault();
+          saveStudioCurrent();
+        }
+      }
+    });
+  }
+
+  /* --------------------------------------------------------------------------
+     3. Tab 3 Live Frontend Switcher Preview Sandbox
+     -------------------------------------------------------------------------- */
+  function renderFePreview() {
+    var mount = document.getElementById('evotFePreviewMount');
+    var box = document.getElementById('evotFePreviewBox');
+    var presetEl = document.getElementById('evotSwPreset');
+    var labelEl = document.getElementById('evotSwLabel');
+    var radEl = document.getElementById('evotSwRadius');
+    var radValEl = document.getElementById('evotSwRadiusVal');
+    var flagEl = document.getElementById('evotSwFlags');
+    if (!mount || !presetEl) return;
+
+    var preset = presetEl.value || 'v1';
+    var lMode = labelEl ? labelEl.value : 'code';
+    var rad = radEl ? (parseInt(radEl.value, 10) || 0) : 0;
+    var showFlag = flagEl ? flagEl.checked : true;
+    if (radValEl) radValEl.textContent = rad + 'px';
+    if (box) box.classList.toggle('is-dark', preset === 'v3');
+
+    var codes = [cfg.sourceLang || 'en'].concat(cfg.targetLangs || ['fr', 'es', 'ru', 'ar', 'pt']).slice(0, 6);
+    var fmt = function (c) {
+      var m = (cfg.catalog && cfg.catalog[c]) ? cfg.catalog[c] : { upper: c.toUpperCase(), native: c };
+      if (lMode === 'native') return m.native;
+      if (lMode === 'both') return m.upper + ' · ' + m.native;
+      return m.upper;
+    };
+    var flag = function (c) { return (showFlag && cfg.flags && cfg.flags[c]) ? cfg.flags[c] : ''; };
+
+    if (preset === 'v2') {
+      mount.innerHTML = '<div style="display:inline-flex;gap:6px;padding:6px 10px;border:1px solid #E4E4E7;background:#FFF;color:#09090B;border-radius:' + rad + 'px;">'
+        + codes.map(function (c) {
+          return '<span style="display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:' + (c === state.feLang ? '700' : '500') + ';cursor:pointer;" data-fe-pick="' + c + '">' + flag(c) + esc(fmt(c)) + '</span>';
+        }).join('<span style="opacity:.3">/</span>') + '</div>';
+      return;
+    }
+
+    if (preset === 'v5') {
+      mount.innerHTML = '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;min-width:250px;">'
+        + codes.map(function (c) {
+          return '<div data-fe-pick="' + c + '" style="display:flex;align-items:center;gap:7px;padding:7px 10px;border:1px solid ' + (c === state.feLang ? '#09090B' : '#E4E4E7') + ';background:#FFF;color:#09090B;border-radius:' + rad + 'px;font-size:12px;font-weight:700;cursor:pointer;">' + flag(c) + esc(fmt(c)) + '</div>';
+        }).join('') + '</div>';
+      return;
+    }
+
+    var effRad = (preset === 'v4' && rad === 0) ? 999 : rad;
+    var isDark = preset === 'v3';
+    var btnBg = isDark ? 'rgba(255,255,255,.12)' : '#FFFFFF';
+    var btnFg = isDark ? '#FFFFFF' : '#000000';
+    var btnBd = isDark ? 'rgba(255,255,255,.3)' : '#E2E5EA';
+
+    mount.innerHTML = '<div style="position:relative;display:inline-block;">'
+      + '<button type="button" id="evotFeTrig" style="appearance:none;display:inline-flex;align-items:center;justify-content:space-between;gap:9px;min-width:114px;height:40px;padding:0 13px;background:' + btnBg + ';color:' + btnFg + ';border:1px solid ' + btnBd + ';border-radius:' + effRad + 'px;font-size:13px;font-weight:700;cursor:pointer;">'
+      + '<span style="display:inline-flex;align-items:center;gap:8px;">' + flag(state.feLang) + '<span>' + esc(fmt(state.feLang)) + '</span></span>'
+      + '<span>' + (state.feOpen ? '▴' : '▾') + '</span></button>'
+      + (state.feOpen ? '<div style="position:absolute;top:calc(100% + 2px);left:0;min-width:100%;background:' + (isDark ? '#09090B' : '#FFF') + ';color:' + btnFg + ';border:1px solid ' + btnBd + ';border-top:2px solid ' + btnFg + ';border-radius:' + Math.min(12, effRad) + 'px;padding:4px 0;z-index:30;box-shadow:0 12px 26px rgba(9,9,11,.12);">'
+        + codes.filter(function (c) { return c !== state.feLang; }).map(function (c) {
+          return '<div data-fe-pick="' + c + '" style="display:flex;align-items:center;gap:9px;padding:7px 13px;font-size:12.5px;font-weight:700;cursor:pointer;">' + flag(c) + '<span>' + esc(fmt(c)) + '</span></div>';
+        }).join('') + '</div>' : '')
+      + '</div>';
+  }
+
+  function initFePreview() {
+    var mount = document.getElementById('evotFePreviewMount');
+    if (!mount) return;
+    ['evotSwPreset', 'evotSwLabel', 'evotSwRadius', 'evotSwFlags'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) {
+        el.addEventListener('input', renderFePreview);
+        el.addEventListener('change', renderFePreview);
+      }
+    });
+    mount.addEventListener('click', function (e) {
+      if (e.target.closest('#evotFeTrig')) {
+        state.feOpen = !state.feOpen;
+        renderFePreview();
+        return;
+      }
+      var pick = e.target.closest('[data-fe-pick]');
+      if (pick) {
+        state.feLang = pick.getAttribute('data-fe-pick');
+        state.feOpen = false;
+        renderFePreview();
+      }
+    });
+    renderFePreview();
+  }
+
+  /* --------------------------------------------------------------------------
+     4. Global Masthead & Takeover Actions
+     -------------------------------------------------------------------------- */
+  function initActions() {
+    var btnScan = document.getElementById('evotBtnScanCompile');
+    if (btnScan) {
+      btnScan.addEventListener('click', function () {
+        btnScan.disabled = true;
+        toast('正在扫描全站覆盖率并重编译 O(1) PHP 快照...');
+        api('/snapshots/compile', 'POST', { scan: 1 }).then(function (res) {
+          btnScan.disabled = false;
+          if (res && res.ok) {
+            toast('已扫描 ' + res.scanned + ' 页并刷新全部编译快照！');
+            setTimeout(function () { window.location.reload(); }, 900);
+          }
+        });
+      });
+    }
+
+    var btnRunQ = document.getElementById('evotBtnRunQueue');
+    if (btnRunQ) {
+      btnRunQ.addEventListener('click', function () {
+        btnRunQ.disabled = true;
+        api('/queue/run', 'POST', { limit: 3 }).then(function (res) {
+          btnRunQ.disabled = false;
+          toast((res && res.message) ? res.message : '队列执行完毕');
+        });
+      });
+    }
+
+    var btnCopy = document.getElementById('evotBtnCopyPrompt');
+    if (btnCopy) {
+      btnCopy.addEventListener('click', function () {
+        var pre = document.getElementById('evotTakeoverPrompt');
+        if (pre && navigator.clipboard) {
+          navigator.clipboard.writeText(pre.textContent);
+          toast('已复制反重力 AI 接管指令！');
+        }
+      });
+    }
+
+    var btnRot = document.getElementById('evotBtnRotateKey');
+    if (btnRot) {
+      btnRot.addEventListener('click', function () {
+        api('/settings', 'POST', { rotate_api_key: 1 }).then(function (res) {
+          if (res && res.ok && res.api_key) {
+            toast('已轮换新密钥，页面即将刷新');
+            setTimeout(function () { window.location.reload(); }, 800);
+          }
+        });
+      });
+    }
+
+    var btnTrp = document.getElementById('evotBtnImportTrp');
+    if (btnTrp) {
+      btnTrp.addEventListener('click', function () {
+        btnTrp.disabled = true;
+        var inc = document.getElementById('evotTrpIncludeAuto');
+        var mode = (inc && inc.checked) ? 'all' : 'human_only';
+        api('/import-trp', 'POST', { mode: mode }).then(function (res) {
+          btnTrp.disabled = false;
+          if (res && res.ok) {
+            toast('导入完成：提取人工精品 ' + res.imported_human + ' 条，拦截旧机翻垃圾 ' + res.discarded_slop + ' 条！');
+          }
+        });
+      });
+    }
+
+    var presetBox = document.getElementById('evotLlmPresets');
+    if (presetBox) {
+      presetBox.addEventListener('click', function (e) {
+        var b = e.target.closest('[data-preset]');
+        if (!b) return;
+        document.getElementById('evotLlmPresetInput').value = b.getAttribute('data-preset');
+        document.getElementById('evotLlmUrlInput').value = b.getAttribute('data-url');
+        document.getElementById('evotLlmModelInput').value = b.getAttribute('data-model');
+        toast('已切换预设：' + b.textContent + '（记得点击保存）');
+      });
+    }
+
+    var btnTest = document.getElementById('evotBtnTestLlm');
+    if (btnTest) {
+      btnTest.addEventListener('click', function () {
+        btnTest.disabled = true;
+        toast('正在测试大模型 API 连通性...');
+        api('/test-llm', 'POST', {}).then(function (res) {
+          btnTest.disabled = false;
+          toast((res && res.message) ? res.message : '测试结束');
+        });
+      });
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    initTabs();
+    initStudioEvents();
+    initFePreview();
+    initActions();
+  });
+})();

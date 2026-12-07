@@ -1,0 +1,20 @@
+=== EvolutionTranslate ===
+Contributors: evolution301
+Tags: translation, multilingual, seo, hreflang, ai-localization
+Requires at least: 5.8
+Tested up to: 6.8
+Requires PHP: 7.4
+Stable tag: 1.0.0
+License: GPLv2 or later
+License URI: https://www.gnu.org/licenses/gpl-2.0.html
+
+AI-native whole-page semantic localization engine with O(1) compiled PHP snapshots, <b1>/<a1> tag reordering, 95% Google indexation gate, and Antigravity REST API.
+
+== Description ==
+
+EvolutionTranslate replaces bloated legacy translation plugins with an O(1) zero-SQL compiled snapshot architecture, whole-sentence inline-tag reordering, a 95% Readiness Indexation Gate, Contact Form 7 inquiry language attribution, and native EvolutionCache synergy.
+
+== Changelog ==
+
+= 1.0.0 =
+* Initial public release with Evolution Suite VI 2.0 Leica Silver UI, 15 REST takeover endpoints, 95% Indexation Gate, and native GitHub Releases updater.

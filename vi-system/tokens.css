@@ -1,0 +1,47 @@
+/* ==========================================================================
+   EVOLUTION SUITE — Canonical Plugin Family VI 2.0 Production Tokens
+   Locked Direction: P01=V5 (Architectural Seal) · P02=V5 (Leica Silver & Pure Monochrome)
+                     P03=V1 (12px/8px Airy Floating Sheet) · P05=V2 (Apple Segmented Pill)
+   Shared across EvolutionTranslate v1.0+ and EvolutionCache v2.4+
+   ========================================================================== */
+
+:root,
+.evos-wrap {
+  /* Substrate & Surfaces (90% Leica Anodized Silver & Pure White Gallery Sheet) */
+  --evos-page: #F4F4F5;
+  --evos-bg: #FFFFFF;
+  --evos-surface: #FAFAFA;
+  --evos-surface-2: #E4E4E7;
+  --evos-border: rgba(9, 9, 11, 0.08);
+  --evos-border-strong: rgba(9, 9, 11, 0.18);
+
+  /* Typography Ink Ramp (9% Obsidian Monochrome Authority, >= 17.1:1 AAA) */
+  --evos-ink: #09090B;
+  --evos-ink-body: #3F3F46;
+  --evos-ink-muted: #71717A;
+  --evos-on-primary: #FFFFFF;
+
+  /* Sub-Plugin Monochrome Seals & 1% Micro-Signal Jewels */
+  --evos-primary: #18181B;
+  --evos-primary-hover: #27272A;
+  --evos-primary-soft: rgba(24, 24, 27, 0.06);
+  --evos-primary-ring: rgba(24, 24, 27, 0.16);
+  --evos-partner: #52525B;
+
+  /* Functional Micro-Signals (6px Status Dots ONLY — never flood backgrounds) */
+  --evos-dot-ok: #0284C7;
+  --evos-dot-warn: #D97706;
+  --evos-dot-err: #E11D48;
+
+  /* Geometry, Elevation & Typography */
+  --evos-r-card: 12px;
+  --evos-r-btn: 8px;
+  --evos-r-pill: 999px;
+  --evos-pad-card: 20px;
+  --evos-shadow-card: 0 1px 2px rgba(9, 9, 11, 0.03), 0 10px 26px -14px rgba(9, 9, 11, 0.06);
+  --evos-shadow-pill: 0 1px 3px rgba(9, 9, 11, 0.08);
+
+  --evos-font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --evos-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --evos-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}

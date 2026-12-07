@@ -1,0 +1,337 @@
+<?php
+/**
+ * Complete Multilingual SEO, GEO, 95% Indexation Gate & Architectural RTL Head Layer:
+ *  - Q7 95% Readiness Indexation Gate: `< 95%` translated pages emit `noindex, follow` and are
+ *    excluded from `hreflang` clusters and XML Sitemaps so Google never crawls half-baked machine/English pages!
+ *  - Full `<link rel="alternate" hreflang="...">` + `hreflang="x-default"` matrix for indexable translations
+ *  - Self-referencing localized `<link rel="canonical">` (WP core + Rank Math + Yoast filters)
+ *  - Localized OpenGraph `og:locale` & `og:url`
+ *  - Built-in Architectural RTL typography & zero-letter-spacing guard (`IBM Plex Sans Arabic`)
+ *  - Rank Math & WP Core XML Sitemap multilingual URL injection
+ *
+ * @package EvolutionTranslate
+ */
+
+namespace EvolutionTranslate;
+
+defined( 'ABSPATH' ) || exit;
+
+final class SeoHead {
+
+	/**
+	 * Boot SEO, 95% Indexation Gate, RTL, and Sitemap hooks.
+	 */
+	public static function boot(): void {
+		if ( ! Options::get( 'enabled', 1 ) ) {
+			return;
+		}
+
+		add_action( 'wp_head', array( __CLASS__, 'emitHreflangAndRtlCss' ), 2 );
+
+		// Q7: 95% Readiness Indexation Gate across WP Core 5.7+, Rank Math, and Yoast SEO.
+		add_filter( 'wp_robots', array( __CLASS__, 'filterWpRobots' ), 999 );
+		add_filter( 'rank_math/frontend/robots', array( __CLASS__, 'filterRankMathRobots' ), 999 );
+		add_filter( 'wpseo_robots', array( __CLASS__, 'filterYoastRobots' ), 999 );
+
+		// Canonical & OpenGraph filters.
+		add_filter( 'get_canonical_url', array( __CLASS__, 'filterCanonical' ), 999 );
+		add_filter( 'rank_math/frontend/canonical', array( __CLASS__, 'filterCanonical' ), 999 );
+		add_filter( 'wpseo_canonical', array( __CLASS__, 'filterCanonical' ), 999 );
+		add_filter( 'rank_math/opengraph/url', array( __CLASS__, 'filterCanonical' ), 999 );
+		add_filter( 'rank_math/opengraph/facebook/og_locale', array( __CLASS__, 'filterOgLocale' ), 999 );
+
+		// Rank Math & WP Core XML Sitemap integration.
+		if ( Options::get( 'sitemap_multilang', 1 ) ) {
+			add_filter( 'rank_math/sitemap/entry', array( __CLASS__, 'filterRankMathSitemapEntry' ), 20, 3 );
+			add_filter( 'rank_math/sitemap/url', array( __CLASS__, 'appendRankMathMultilangUrls' ), 20, 2 );
+			add_action( 'init', array( __CLASS__, 'registerDedicatedMultilangSitemap' ), 20 );
+		}
+	}
+
+	/**
+	 * Resolve effective post ID for the current frontend view (handles static front page cleanly).
+	 */
+	public static function currentResolvedPostId(): int {
+		if ( is_singular() ) {
+			return (int) get_queried_object_id();
+		}
+		if ( is_front_page() ) {
+			$frontId = (int) get_option( 'page_on_front' );
+			return $frontId > 0 ? $frontId : 0;
+		}
+		return 0;
+	}
+
+	/**
+	 * Whether the current translated request is blocked from indexing by the 95% Readiness Gate.
+	 */
+	public static function isCurrentRequestGated(): bool {
+		if ( ! Router::isTranslatedRequest() || is_admin() ) {
+			return false;
+		}
+		$postId = self::currentResolvedPostId();
+		return ! BundleStore::isIndexable( Router::currentLang(), $postId );
+	}
+
+	/**
+	 * Enforce `noindex, follow` on WP Core `wp_robots` when coverage < 95% (Q7).
+	 *
+	 * @param array<string,bool|string> $robots WP robots array.
+	 * @return array<string,bool|string>
+	 */
+	public static function filterWpRobots( array $robots ): array {
+		if ( ! self::isCurrentRequestGated() ) {
+			return $robots;
+		}
+		unset( $robots['index'] );
+		$robots['noindex'] = true;
+		$robots['follow']  = true;
+		return $robots;
+	}
+
+	/**
+	 * Enforce `noindex, follow` on Rank Math `rank_math/frontend/robots` when coverage < 95% (Q7).
+	 *
+	 * @param array<string,string> $robots Rank Math robots array.
+	 * @return array<string,string>
+	 */
+	public static function filterRankMathRobots( array $robots ): array {
+		if ( ! self::isCurrentRequestGated() ) {
+			return $robots;
+		}
+		unset( $robots['index'] );
+		$robots            = array_values( array_diff( $robots, array( 'index' ) ) );
+		$robots['index']   = 'noindex';
+		$robots['follow']  = 'follow';
+		return $robots;
+	}
+
+	/**
+	 * Enforce `noindex, follow` on Yoast SEO when coverage < 95% (Q7).
+	 *
+	 * @param mixed $robots Yoast robots string.
+	 * @return mixed
+	 */
+	public static function filterYoastRobots( $robots ) {
+		if ( ! self::isCurrentRequestGated() ) {
+			return $robots;
+		}
+		return 'noindex, follow';
+	}
+
+	/**
+	 * Output `hreflang` matrix (+ `x-default`, strictly filtered by 95% Indexation Gate) and RTL typography guard.
+	 */
+	public static function emitHreflangAndRtlCss(): void {
+		if ( is_admin() || is_404() || is_search() ) {
+			return;
+		}
+
+		$postId = self::currentResolvedPostId();
+
+		// Skip pages explicitly marked noindex in Rank Math (e.g. `/thank-you/`).
+		if ( $postId > 0 ) {
+			$rmRobots = get_post_meta( $postId, 'rank_math_robots', true );
+			if ( is_array( $rmRobots ) && in_array( 'noindex', $rmRobots, true ) ) {
+				return;
+			}
+		}
+
+		// Q7: Only emit hreflang cluster if current request itself is indexable (never emit hreflang on a noindex gated page!).
+		$targets = Options::targetLangs();
+		if ( Options::get( 'seo_hreflang', 1 ) && ! empty( $targets ) && ! self::isCurrentRequestGated() ) {
+			$srcLang = Router::sourceLang();
+			$srcUrl  = Router::currentSourceUrl();
+			$srcInfo = Languages::get( $srcLang );
+			$srcHref = $srcInfo ? (string) $srcInfo['href'] : $srcLang;
+
+			$indexableLangs = array();
+			foreach ( $targets as $code ) {
+				if ( BundleStore::isIndexable( $code, $postId ) ) {
+					$indexableLangs[] = $code;
+				}
+			}
+
+			if ( ! empty( $indexableLangs ) ) {
+				echo "\n<!-- EvolutionTranslate SEO/GEO hreflang (95% Indexation Gate Verified) -->\n";
+				echo '<link rel="alternate" hreflang="' . esc_attr( $srcHref ) . '" href="' . esc_url( $srcUrl ) . '" />' . "\n";
+				foreach ( $indexableLangs as $code ) {
+					$info  = Languages::get( $code );
+					$hrefL = $info ? (string) $info['href'] : $code;
+					$lUrl  = Router::urlForLang( $srcUrl, $code );
+					echo '<link rel="alternate" hreflang="' . esc_attr( $hrefL ) . '" href="' . esc_url( $lUrl ) . '" />' . "\n";
+				}
+				echo '<link rel="alternate" hreflang="x-default" href="' . esc_url( $srcUrl ) . '" />' . "\n";
+			}
+		}
+
+		// Architectural RTL automatic ligature & font protection (Arabic / Hebrew / Persian).
+		$curLang = Router::currentLang();
+		if ( Router::isTranslatedRequest() && Languages::isRtl( $curLang ) && Options::get( 'rtl_auto_fix', 1 ) ) {
+			if ( 'ar' === $curLang ) {
+				echo '<link rel="preconnect" href="https://fonts.googleapis.com">' . "\n";
+				echo '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>' . "\n";
+				echo '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@300;400;500;600;700&display=swap">' . "\n";
+			}
+			echo '<style id="evot-rtl-guard">'
+				. 'html[dir="rtl"],html[dir="rtl"] body{direction:rtl;text-align:right}'
+				. ( 'ar' === $curLang ? 'html[lang="ar"] body,html[lang="ar"] button,html[lang="ar"] input,html[lang="ar"] select,html[lang="ar"] textarea{font-family:"IBM Plex Sans Arabic",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}' : '' )
+				. 'html[dir="rtl"] *,html[dir="rtl"] *::before,html[dir="rtl"] *::after{letter-spacing:0 !important}'
+				. 'html[dir="rtl"] bdi,html[dir="rtl"] [dir="ltr"]{direction:ltr;unicode-bidi:isolate}'
+				. '</style>' . "\n";
+		}
+	}
+
+	/**
+	 * Ensure `<link rel="canonical">` points to the current language URL on translated views.
+	 *
+	 * @param mixed $canonical Canonical URL string.
+	 * @return mixed
+	 */
+	public static function filterCanonical( $canonical ) {
+		if ( ! is_string( $canonical ) || '' === $canonical || ! Router::isTranslatedRequest() ) {
+			return $canonical;
+		}
+		return Router::urlForLang( $canonical, Router::currentLang() );
+	}
+
+	/**
+	 * Localize OpenGraph `og:locale` (e.g. `es_ES`, `ru_RU`, `ar`).
+	 *
+	 * @param mixed $locale Original locale.
+	 * @return mixed
+	 */
+	public static function filterOgLocale( $locale ) {
+		if ( ! Router::isTranslatedRequest() ) {
+			return $locale;
+		}
+		$info = Languages::get( Router::currentLang() );
+		return $info ? (string) $info['locale'] : $locale;
+	}
+
+	/**
+	 * Tag Rank Math sitemap entry with `post_type` and `ID` so `rank_math/sitemap/url` can enforce excluded CPTs & 95% Gate.
+	 *
+	 * @param array<string,mixed>|false $url    Sitemap entry.
+	 * @param string                    $type   Entry type (`post`, `term`, `user`).
+	 * @param object                    $object Underlying WP_Post / WP_Term.
+	 * @return array<string,mixed>|false
+	 */
+	public static function filterRankMathSitemapEntry( $url, $type, $object ) {
+		if ( is_array( $url ) && 'post' === $type && is_object( $object ) ) {
+			if ( isset( $object->post_type ) ) {
+				$url['_evot_pt'] = (string) $object->post_type;
+			}
+			if ( isset( $object->ID ) ) {
+				$url['_evot_id'] = (int) $object->ID;
+			}
+		}
+		return $url;
+	}
+
+	/**
+	 * Append localized `<url>` blocks into Rank Math XML sitemaps ONLY for languages passing the 95% Indexation Gate (Q7).
+	 *
+	 * @param string              $output Rendered `<url>...</url>` XML string.
+	 * @param array<string,mixed> $url    Entry array.
+	 */
+	public static function appendRankMathMultilangUrls( string $output, array $url ): string {
+		if ( empty( $url['loc'] ) ) {
+			return $output;
+		}
+		$targets = Options::targetLangs();
+		if ( empty( $targets ) ) {
+			return $output;
+		}
+
+		$exRaw  = (string) Options::get( 'sitemap_exclude_cpts', 'ps_item' );
+		$exCpts = preg_split( '/[\s,]+/', strtolower( $exRaw ), -1, PREG_SPLIT_NO_EMPTY );
+		$pt     = isset( $url['_evot_pt'] ) ? strtolower( (string) $url['_evot_pt'] ) : '';
+		if ( '' !== $pt && in_array( $pt, (array) $exCpts, true ) ) {
+			return $output;
+		}
+
+		$loc     = (string) $url['loc'];
+		$postId  = isset( $url['_evot_id'] ) ? (int) $url['_evot_id'] : (int) url_to_postid( $loc );
+		$lastmod = ! empty( $url['mod'] ) ? "\t\t<lastmod>" . esc_html( (string) $url['mod'] ) . "</lastmod>\n" : '';
+		$extra   = '';
+
+		foreach ( $targets as $code ) {
+			if ( ! BundleStore::isIndexable( $code, $postId ) ) {
+				continue;
+			}
+			$tLoc   = Router::urlForLang( $loc, $code );
+			$extra .= "\t<url>\n\t\t<loc>" . esc_url( $tLoc ) . "</loc>\n" . $lastmod . "\t</url>\n";
+		}
+		return $output . $extra;
+	}
+
+	/**
+	 * Provide a lightweight standalone XML sitemap endpoint `/?evot_sitemap=1` for sites WITHOUT Rank Math
+	 * (and auto-reference it in `/robots.txt` when Rank Math is inactive), strictly filtered by the 95% Indexation Gate.
+	 */
+	public static function registerDedicatedMultilangSitemap(): void {
+		if ( ! empty( $_GET['evot_sitemap'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			self::renderStandaloneMultilangSitemap();
+		}
+		if ( ! defined( 'RANK_MATH_VERSION' ) ) {
+			add_filter( 'robots_txt', array( __CLASS__, 'appendRobotsSitemapLine' ), 99, 2 );
+		}
+	}
+
+	/**
+	 * Append standalone multilingual sitemap reference to `robots.txt` on bare WordPress sites.
+	 */
+	public static function appendRobotsSitemapLine( string $output, bool $public ): string {
+		if ( ! $public ) {
+			return $output;
+		}
+		return rtrim( $output ) . "\nSitemap: " . esc_url( home_url( '/?evot_sitemap=1' ) ) . "\n";
+	}
+
+	/**
+	 * Output standalone XML sitemap of all `>= 95%` indexable translated URLs.
+	 */
+	private static function renderStandaloneMultilangSitemap(): void {
+		$targets = Options::targetLangs();
+		$exRaw   = (string) Options::get( 'sitemap_exclude_cpts', 'ps_item' );
+		$exCpts  = (array) preg_split( '/[\s,]+/', strtolower( $exRaw ), -1, PREG_SPLIT_NO_EMPTY );
+
+		$pubTypes = get_post_types( array( 'public' => true ), 'names' );
+		unset( $pubTypes['attachment'] );
+		$types = array_values( array_diff( $pubTypes, $exCpts ) );
+
+		$posts = get_posts(
+			array(
+				'post_type'      => $types ? $types : array( 'page', 'post' ),
+				'post_status'    => 'publish',
+				'posts_per_page' => 2000,
+				'no_found_rows'  => true,
+			)
+		);
+
+		status_header( 200 );
+		header( 'Content-Type: application/xml; charset=UTF-8' );
+		echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n";
+		echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' . "\n";
+
+		foreach ( $posts as $p ) {
+			$perm = (string) get_permalink( $p->ID );
+			$mod  = mysql2date( 'c', $p->post_modified_gmt ? $p->post_modified_gmt : $p->post_modified, false );
+			foreach ( $targets as $code ) {
+				if ( ! BundleStore::isIndexable( $code, (int) $p->ID ) ) {
+					continue;
+				}
+				$tLoc = Router::urlForLang( $perm, $code );
+				echo "\t<url>\n\t\t<loc>" . esc_url( $tLoc ) . "</loc>\n";
+				if ( $mod ) {
+					echo "\t\t<lastmod>" . esc_html( (string) $mod ) . "</lastmod>\n";
+				}
+				echo "\t</url>\n";
+			}
+		}
+
+		echo "</urlset>\n";
+		exit;
+	}
+}

@@ -1,0 +1,734 @@
+<?php
+/**
+ * Full-featured REST API (`/wp-json/evolutiontranslate/v1/*`) for:
+ *  - Antigravity / Claude Code / Cursor zero-API-cost remote site takeover (`X-EvolutionTranslate-Key`)
+ *  - WP Admin V3 Three-Column Translation Studio, Media/PDF Overrides, Queue & Settings management (`X-WP-Nonce`)
+ *
+ * @package EvolutionTranslate
+ */
+
+namespace EvolutionTranslate;
+
+defined( 'ABSPATH' ) || exit;
+
+final class Rest {
+
+	const NS = 'evolutiontranslate/v1';
+
+	/**
+	 * Register REST API routes.
+	 */
+	public static function boot(): void {
+		add_action( 'rest_api_init', array( __CLASS__, 'registerRoutes' ) );
+	}
+
+	/**
+	 * Permission callback: allow logged-in `manage_options` admins OR valid `X-EvolutionTranslate-Key` header.
+	 *
+	 * @param \WP_REST_Request $request Request object.
+	 * @return bool|\WP_Error
+	 */
+	public static function checkAuth( \WP_REST_Request $request ) {
+		if ( current_user_can( 'manage_options' ) ) {
+			return true;
+		}
+
+		$provided = trim( (string) $request->get_header( 'X-EvolutionTranslate-Key' ) );
+		if ( '' === $provided ) {
+			$auth = trim( (string) $request->get_header( 'Authorization' ) );
+			if ( 0 === stripos( $auth, 'Bearer ' ) ) {
+				$provided = trim( substr( $auth, 7 ) );
+			}
+		}
+
+		$expected = (string) Options::get( 'api_key', '' );
+		if ( '' !== $expected && strlen( $expected ) >= 32 && '' !== $provided && hash_equals( $expected, $provided ) ) {
+			return true;
+		}
+
+		return new \WP_Error(
+			'evot_forbidden',
+			'Missing or invalid X-EvolutionTranslate-Key header (or admin capability).',
+			array( 'status' => 403 )
+		);
+	}
+
+	/**
+	 * Register all 15 REST endpoints.
+	 */
+	public static function registerRoutes(): void {
+		$auth = array( __CLASS__, 'checkAuth' );
+
+		register_rest_route(
+			self::NS,
+			'/status',
+			array(
+				'methods'             => 'GET',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'getStatus' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/settings',
+			array(
+				array(
+					'methods'             => 'GET',
+					'permission_callback' => $auth,
+					'callback'            => array( __CLASS__, 'getSettings' ),
+				),
+				array(
+					'methods'             => 'POST',
+					'permission_callback' => $auth,
+					'callback'            => array( __CLASS__, 'updateSettings' ),
+				),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/rollback',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'postRollback' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/pages',
+			array(
+				'methods'             => 'GET',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'getPages' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/batches',
+			array(
+				'methods'             => 'GET',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'getBatches' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/inspector',
+			array(
+				'methods'             => 'GET',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'getInspector' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/push',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'postPush' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/media',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'postMediaOverrides' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/queue',
+			array(
+				'methods'             => 'GET',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'getQueue' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/queue/enqueue',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'postQueueEnqueue' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/queue/run',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'postQueueRun' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/snapshots/compile',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'postCompileSnapshots' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/import-trp',
+			array(
+				array(
+					'methods'             => 'GET',
+					'permission_callback' => $auth,
+					'callback'            => array( __CLASS__, 'getImportTrpPreview' ),
+				),
+				array(
+					'methods'             => 'POST',
+					'permission_callback' => $auth,
+					'callback'            => array( __CLASS__, 'postImportTrp' ),
+				),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/test-llm',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'postTestLlm' ),
+			)
+		);
+	}
+
+	/**
+	 * 1) GET `/status`: Telemetry, coverage, 95% gate summary, and sister plugin status.
+	 */
+	public static function getStatus(): \WP_REST_Response {
+		return new \WP_REST_Response(
+			array(
+				'ok'              => true,
+				'version'         => EVOT_VERSION,
+				'enabled'         => (bool) Options::get( 'enabled', 1 ),
+				'source_lang'     => Router::sourceLang(),
+				'target_langs'    => Options::targetLangs(),
+				'indexation_gate' => (int) Options::get( 'indexation_gate_pct', 95 ),
+				'llm_configured'  => LlmClient::isConfigured(),
+				'evolution_cache' => CacheBridge::isEvolutionCacheActive(),
+				'stats'           => BundleStore::stats(),
+			),
+			200
+		);
+	}
+
+	/**
+	 * 2) GET `/settings`: Return sanitized settings with secrets masked.
+	 */
+	public static function getSettings(): \WP_REST_Response {
+		$s = Options::all();
+		if ( ! empty( $s['llm_api_key'] ) ) {
+			$s['llm_api_key'] = 'sk-••••••••' . substr( (string) $s['llm_api_key'], -4 );
+		}
+		if ( ! empty( $s['api_key'] ) ) {
+			$s['api_key_masked'] = substr( (string) $s['api_key'], 0, 10 ) . '••••••••' . substr( (string) $s['api_key'], -4 );
+		}
+		unset( $s['api_key'] );
+		return new \WP_REST_Response( array( 'ok' => true, 'settings' => $s ), 200 );
+	}
+
+	/**
+	 * 3) POST `/settings`: Atomically patch plugin settings (supports `rotate_api_key=1`).
+	 */
+	public static function updateSettings( \WP_REST_Request $request ): \WP_REST_Response {
+		$params = (array) $request->get_json_params();
+		if ( empty( $params ) ) {
+			$params = (array) $request->get_body_params();
+		}
+		if ( ! empty( $params['rotate_api_key'] ) ) {
+			$newKey = Options::rotateKey();
+			return new \WP_REST_Response( array( 'ok' => true, 'rotated' => true, 'api_key' => $newKey ), 200 );
+		}
+		$updated = Options::patch( $params );
+		unset( $updated['api_key'], $updated['llm_api_key'] );
+		return new \WP_REST_Response( array( 'ok' => true, 'settings' => $updated ), 200 );
+	}
+
+	/**
+	 * 4) POST `/rollback`: Restore previous settings snapshot.
+	 */
+	public static function postRollback(): \WP_REST_Response {
+		$restored = Options::rollback();
+		if ( null === $restored ) {
+			return new \WP_REST_Response( array( 'ok' => false, 'error' => 'No snapshot available to roll back.' ), 404 );
+		}
+		unset( $restored['api_key'], $restored['llm_api_key'] );
+		return new \WP_REST_Response( array( 'ok' => true, 'settings' => $restored ), 200 );
+	}
+
+	/**
+	 * 5) GET `/pages`: List published pages/posts with per-language coverage & 95% gate status.
+	 */
+	public static function getPages( \WP_REST_Request $request ): \WP_REST_Response {
+		$type   = sanitize_key( (string) $request->get_param( 'post_type' ) );
+		$search = sanitize_text_field( (string) $request->get_param( 'search' ) );
+		$limit  = max( 1, min( 100, (int) ( $request->get_param( 'limit' ) ?: 40 ) ) );
+		$page   = max( 1, (int) ( $request->get_param( 'page' ) ?: 1 ) );
+
+		$pubTypes = get_post_types( array( 'public' => true ), 'names' );
+		unset( $pubTypes['attachment'] );
+		$queryTypes = ( '' !== $type && isset( $pubTypes[ $type ] ) ) ? array( $type ) : array_values( $pubTypes );
+
+		$q = new \WP_Query(
+			array(
+				'post_type'      => $queryTypes,
+				'post_status'    => 'publish',
+				'posts_per_page' => $limit,
+				'paged'          => $page,
+				's'              => $search,
+				'orderby'        => array(
+					'post_type' => 'ASC',
+					'modified'  => 'DESC',
+				),
+			)
+		);
+
+		$targets = Options::targetLangs();
+		$gate    = (int) Options::get( 'indexation_gate_pct', 95 );
+		$items   = array();
+
+		foreach ( $q->posts as $p ) {
+			$pid   = (int) $p->ID;
+			$perm  = (string) get_permalink( $pid );
+			$lInfo = array();
+			foreach ( $targets as $lc ) {
+				$pct          = BundleStore::getCoverage( $lc, $pid );
+				$lInfo[ $lc ] = array(
+					'coverage_pct' => $pct,
+					'indexable'    => ( $gate <= 0 || $pct >= (float) $gate ),
+					'url'          => Router::urlForLang( $perm, $lc ),
+				);
+			}
+			$items[] = array(
+				'post_id'   => $pid,
+				'post_type' => $p->post_type,
+				'title'     => '' !== $p->post_title ? $p->post_title : '(Untitled #' . $pid . ')',
+				'url'       => $perm,
+				'path'      => (string) parse_url( $perm, PHP_URL_PATH ),
+				'modified'  => $p->post_modified,
+				'languages' => $lInfo,
+			);
+		}
+
+		return new \WP_REST_Response(
+			array(
+				'ok'          => true,
+				'total'       => (int) $q->found_posts,
+				'total_pages' => (int) $q->max_num_pages,
+				'page'        => $page,
+				'gate_pct'    => $gate,
+				'items'       => $items,
+			),
+			200
+		);
+	}
+
+	/**
+	 * 6) GET `/batches`: Pull structured page semantic bundles for Antigravity bulk translation.
+	 */
+	public static function getBatches( \WP_REST_Request $request ): \WP_REST_Response {
+		$langReq   = sanitize_key( (string) $request->get_param( 'lang' ) );
+		$postIdReq = (int) $request->get_param( 'post_id' );
+		$limit     = max( 1, min( 20, (int) ( $request->get_param( 'limit' ) ?: 5 ) ) );
+		$onlyDirty = '0' !== (string) $request->get_param( 'only_dirty' );
+
+		$targets = ( '' !== $langReq && in_array( $langReq, Options::targetLangs(), true ) )
+			? array( $langReq )
+			: Options::targetLangs();
+
+		if ( $postIdReq > 0 ) {
+			$postIds = array( $postIdReq );
+		} else {
+			$pubTypes = get_post_types( array( 'public' => true ), 'names' );
+			unset( $pubTypes['attachment'] );
+			$postIds = get_posts(
+				array(
+					'post_type'      => array_values( $pubTypes ),
+					'post_status'    => 'publish',
+					'posts_per_page' => 60,
+					'fields'         => 'ids',
+					'orderby'        => 'ID',
+					'order'          => 'ASC',
+				)
+			);
+		}
+
+		$bundles = array();
+		foreach ( $postIds as $pid ) {
+			$b = DomExtractor::extractBundle( (int) $pid, '', $targets );
+			if ( $onlyDirty ) {
+				$hasDirty = false;
+				foreach ( $b['lang_status'] as $st ) {
+					if ( ! empty( $st['dirty_count'] ) ) {
+						$hasDirty = true;
+						break;
+					}
+				}
+				if ( ! $hasDirty ) {
+					continue;
+				}
+			}
+			$bundles[] = $b;
+			if ( count( $bundles ) >= $limit ) {
+				break;
+			}
+		}
+
+		$rules = array();
+		foreach ( $targets as $lc ) {
+			$rules[ $lc ] = Glossary::buildPromptRules( $lc );
+		}
+
+		return new \WP_REST_Response(
+			array(
+				'ok'           => true,
+				'target_langs' => $targets,
+				'prompt_rules' => $rules,
+				'count'        => count( $bundles ),
+				'bundles'      => $bundles,
+			),
+			200
+		);
+	}
+
+	/**
+	 * 7) GET `/inspector`: Detailed single-page payload for the V3 3-Column Admin Translation Studio.
+	 */
+	public static function getInspector( \WP_REST_Request $request ): \WP_REST_Response {
+		$postId = (int) $request->get_param( 'post_id' );
+		$lang   = sanitize_key( (string) $request->get_param( 'lang' ) );
+		$langs  = Options::targetLangs();
+		if ( '' === $lang || ! in_array( $lang, $langs, true ) ) {
+			$lang = $langs ? $langs[0] : 'es';
+		}
+
+		$bundle  = DomExtractor::extractBundle( $postId, '', array( $lang ) );
+		$map     = BundleStore::loadRenderMap( $lang, $postId );
+		$hashes  = array_column( $bundle['segments'], 'seg_hash' );
+		$details = BundleStore::getSegmentsDetail( $lang, $hashes );
+		$mOver   = BundleStore::loadMediaMap( $lang, $postId );
+
+		$rows        = array();
+		$skuHits     = array();
+		$protectedLs = Glossary::protectedTerms();
+
+		foreach ( $bundle['segments'] as $seg ) {
+			$h   = $seg['seg_hash'];
+			$src = (string) $seg['source'];
+			$dst = isset( $details[ $h ] ) ? $details[ $h ]['translated'] : ( $map[ $h ] ?? '' );
+			$st  = isset( $details[ $h ] ) ? (int) $details[ $h ]['status'] : ( '' !== $dst ? 1 : 0 );
+
+			if ( preg_match_all( '/\b[A-Z]{1,3}\d{2,5}[A-Z0-9]*\b|\b(?:20GP|40GP|40HQ)\b/', $src, $sm ) ) {
+				foreach ( $sm[0] as $sCode ) {
+					$skuHits[ $sCode ] = true;
+				}
+			}
+			foreach ( $protectedLs as $pt ) {
+				if ( '' !== $pt && false !== stripos( $src, $pt ) ) {
+					$skuHits[ $pt ] = true;
+				}
+			}
+
+			$rows[] = array(
+				'seg_hash'   => $h,
+				'ctx'        => $seg['ctx'],
+				'track'      => $seg['track'],
+				'source'     => $src,
+				'translated' => $dst,
+				'status'     => $st,
+			);
+		}
+
+		$mediaRows = array();
+		foreach ( $bundle['media_assets'] as $asset ) {
+			$sUrl        = $asset['source_url'];
+			$mediaRows[] = array(
+				'media_type' => $asset['media_type'],
+				'label'      => $asset['label'],
+				'source_url' => $sUrl,
+				'target_url' => $mOver[ $sUrl ] ?? '',
+			);
+		}
+
+		return new \WP_REST_Response(
+			array(
+				'ok'           => true,
+				'post_id'      => $bundle['post_id'],
+				'source_url'   => $bundle['source_url'],
+				'target_url'   => Router::urlForLang( $bundle['source_url'], $lang ),
+				'lang'         => $lang,
+				'lang_status'  => $bundle['lang_status'][ $lang ] ?? array(),
+				'gate_pct'     => $bundle['indexation_gate_pct'],
+				'glossary_hit' => array_keys( $skuHits ),
+				'rows'         => $rows,
+				'media'        => $mediaRows,
+			),
+			200
+		);
+	}
+
+	/**
+	 * 8) POST `/push`: Save translations, recalculate 95% Gate coverage, compile O(1) snapshots & purge cache!
+	 *
+	 * Accepts either:
+	 *  - Single-language payload: `{lang: "es", post_id: 12, status: 2, segments: [{seg_hash, ctx, source, translated, status}], raw_html?: "..."}`
+	 *  - Multi-page/multi-lang batch: `{batches: [{lang: "es", post_id: 12, segments: [...]}]}`
+	 */
+	public static function postPush( \WP_REST_Request $request ): \WP_REST_Response {
+		global $wpdb;
+		$data    = (array) $request->get_json_params();
+		$batches = isset( $data['batches'] ) && is_array( $data['batches'] ) ? $data['batches'] : array( $data );
+		$qTbl    = $wpdb->prefix . 'evot_queue';
+
+		$totalSaved = 0;
+		$results    = array();
+
+		foreach ( $batches as $b ) {
+			if ( ! is_array( $b ) ) {
+				continue;
+			}
+			$lang    = sanitize_key( (string) ( $b['lang'] ?? '' ) );
+			$postId  = isset( $b['post_id'] ) ? (int) $b['post_id'] : 0;
+			$status  = isset( $b['status'] ) ? max( 1, min( 2, (int) $b['status'] ) ) : 2;
+			$force   = ! isset( $b['force_overwrite'] ) || ! empty( $b['force_overwrite'] );
+			$items   = isset( $b['segments'] ) && is_array( $b['segments'] ) ? $b['segments'] : array();
+			$rawHtml = isset( $b['raw_html'] ) && is_string( $b['raw_html'] ) ? $b['raw_html'] : '';
+
+			if ( '' === $lang || null === Languages::get( $lang ) || empty( $items ) ) {
+				continue;
+			}
+
+			$res         = BundleStore::saveSegments( $lang, $items, $postId, $status, $force );
+			$totalSaved += $res['saved'];
+
+			// Re-verify post coverage so 95% Indexation Gate flips automatically!
+			$covInfo = array();
+			if ( $postId > 0 || '' !== $rawHtml ) {
+				$recheck = DomExtractor::extractBundle( $postId, '', array( $lang ), $rawHtml );
+				$covInfo = $recheck['lang_status'][ $lang ] ?? array();
+			}
+
+			if ( $postId > 0 ) {
+				$wpdb->update(
+					$qTbl,
+					array(
+						'status'     => 'done',
+						'last_error' => null,
+						'updated_at' => current_time( 'mysql' ),
+					),
+					array(
+						'post_id' => $postId,
+						'lang'    => $lang,
+					)
+				);
+				CacheBridge::purgePost( $postId, array( $lang ) );
+			} else {
+				CacheBridge::purgeAll();
+			}
+
+			$results[] = array(
+				'lang'           => $lang,
+				'post_id'        => $postId,
+				'saved'          => $res['saved'],
+				'skipped_locked' => $res['skipped_locked'],
+				'coverage'       => $covInfo,
+			);
+		}
+
+		return new \WP_REST_Response(
+			array(
+				'ok'          => true,
+				'total_saved' => $totalSaved,
+				'results'     => $results,
+			),
+			200
+		);
+	}
+
+	/**
+	 * 9) POST `/media`: Save per-language image / PDF brochure overrides (Q13) & purge page cache.
+	 */
+	public static function postMediaOverrides( \WP_REST_Request $request ): \WP_REST_Response {
+		$data   = (array) $request->get_json_params();
+		$lang   = sanitize_key( (string) ( $data['lang'] ?? '' ) );
+		$postId = isset( $data['post_id'] ) ? (int) $data['post_id'] : 0;
+		$items  = isset( $data['items'] ) && is_array( $data['items'] ) ? $data['items'] : array();
+
+		if ( '' === $lang || null === Languages::get( $lang ) ) {
+			return new \WP_REST_Response( array( 'ok' => false, 'error' => 'Invalid target language.' ), 400 );
+		}
+
+		$res = BundleStore::saveMediaOverrides( $lang, $postId, $items );
+		if ( $postId > 0 ) {
+			CacheBridge::purgePost( $postId, array( $lang ) );
+		} else {
+			CacheBridge::purgeAll();
+		}
+
+		return new \WP_REST_Response(
+			array(
+				'ok'      => true,
+				'lang'    => $lang,
+				'post_id' => $postId,
+				'saved'   => $res['saved'],
+				'deleted' => $res['deleted'],
+			),
+			200
+		);
+	}
+
+	/**
+	 * 10) GET `/queue`: List recent translation queue jobs.
+	 */
+	public static function getQueue( \WP_REST_Request $request ): \WP_REST_Response {
+		global $wpdb;
+		$qTbl  = $wpdb->prefix . 'evot_queue';
+		$limit = max( 1, min( 100, (int) ( $request->get_param( 'limit' ) ?: 25 ) ) );
+		$rows  = $wpdb->get_results(
+			$wpdb->prepare( "SELECT * FROM {$qTbl} ORDER BY updated_at DESC LIMIT %d", $limit ),
+			ARRAY_A
+		);
+		$out = array();
+		foreach ( (array) $rows as $r ) {
+			$pid          = (int) $r['post_id'];
+			$r['title']   = (string) get_the_title( $pid );
+			$r['url']     = (string) get_permalink( $pid );
+			$out[]        = $r;
+		}
+		return new \WP_REST_Response( array( 'ok' => true, 'items' => $out ), 200 );
+	}
+
+	/**
+	 * 11) POST `/queue/enqueue`: Enqueue one post or all published posts/pages.
+	 */
+	public static function postQueueEnqueue( \WP_REST_Request $request ): \WP_REST_Response {
+		$data   = (array) $request->get_json_params();
+		$postId = isset( $data['post_id'] ) ? (int) $data['post_id'] : 0;
+		$langs  = isset( $data['langs'] ) && is_array( $data['langs'] ) ? $data['langs'] : Options::targetLangs();
+		$added  = 0;
+
+		if ( ! empty( $data['all'] ) ) {
+			$ids = get_posts(
+				array(
+					'post_type'      => array( 'page', 'post' ),
+					'post_status'    => 'publish',
+					'posts_per_page' => 500,
+					'fields'         => 'ids',
+				)
+			);
+			foreach ( $ids as $id ) {
+				$added += QueueWorker::enqueuePost( (int) $id, $langs, 'manual_bulk' );
+			}
+		} elseif ( $postId > 0 ) {
+			$added = QueueWorker::enqueuePost( $postId, $langs, 'manual' );
+		}
+
+		return new \WP_REST_Response( array( 'ok' => true, 'enqueued' => $added ), 200 );
+	}
+
+	/**
+	 * 12) POST `/queue/run`: Process pending queue jobs immediately.
+	 */
+	public static function postQueueRun( \WP_REST_Request $request ): \WP_REST_Response {
+		$data  = (array) $request->get_json_params();
+		$limit = isset( $data['limit'] ) ? max( 1, min( 10, (int) $data['limit'] ) ) : (int) Options::get( 'queue_batch_size', 2 );
+		$res   = QueueWorker::processTick( $limit );
+		return new \WP_REST_Response( $res, 200 );
+	}
+
+	/**
+	 * 13) POST `/snapshots/compile`: Recompile all O(1) PHP snapshots (+ optional coverage scan & cache purge).
+	 */
+	public static function postCompileSnapshots( \WP_REST_Request $request ): \WP_REST_Response {
+		$data    = (array) $request->get_json_params();
+		$flushed = BundleStore::flushCompiledSnapshots( '', false );
+		$targets = Options::targetLangs();
+		foreach ( $targets as $lc ) {
+			BundleStore::compileSnapshot( $lc, 0 );
+			BundleStore::compileMediaSnapshot( $lc, 0 );
+		}
+
+		$scanned = 0;
+		if ( ! empty( $data['scan'] ) ) {
+			$ids = get_posts(
+				array(
+					'post_type'      => array( 'page', 'post' ),
+					'post_status'    => 'publish',
+					'posts_per_page' => 100,
+					'fields'         => 'ids',
+				)
+			);
+			foreach ( $ids as $pid ) {
+				DomExtractor::extractBundle( (int) $pid, '', $targets );
+				++$scanned;
+			}
+		}
+
+		CacheBridge::purgeAll();
+
+		return new \WP_REST_Response(
+			array(
+				'ok'      => true,
+				'flushed' => $flushed,
+				'scanned' => $scanned,
+				'langs'   => $targets,
+			),
+			200
+		);
+	}
+
+	/**
+	 * 14A) GET `/import-trp`: Preview legacy TRP `status=2` vs `status=1` counts before importing (Q12).
+	 */
+	public static function getImportTrpPreview(): \WP_REST_Response {
+		$tables = MigratorTrp::discoverTables();
+		return new \WP_REST_Response(
+			array(
+				'ok'           => true,
+				'default_mode' => (string) Options::get( 'trp_import_mode', 'human_only' ),
+				'tables'       => $tables,
+			),
+			200
+		);
+	}
+
+	/**
+	 * 14B) POST `/import-trp`: Execute selective TRP import (`mode = human_only | all`).
+	 */
+	public static function postImportTrp( \WP_REST_Request $request ): \WP_REST_Response {
+		$data = (array) $request->get_json_params();
+		$mode = isset( $data['mode'] ) && 'all' === $data['mode'] ? 'all' : 'human_only';
+		$res  = MigratorTrp::import( $mode );
+		CacheBridge::purgeAll();
+		return new \WP_REST_Response( $res, 200 );
+	}
+
+	/**
+	 * 15) POST `/test-llm`: Live LLM connectivity check from Admin console.
+	 */
+	public static function postTestLlm(): \WP_REST_Response {
+		return new \WP_REST_Response( LlmClient::testConnection(), 200 );
+	}
+}
