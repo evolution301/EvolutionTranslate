@@ -100,4 +100,34 @@ final class CacheBridge {
 	public static function purgeAll(): void {
 		self::flushAll();
 	}
+
+	/**
+	 * Sync active EvolutionTranslate language directory slugs into EvolutionCache (`FeatherCache`)
+	 * `config.json` (via `trp_settings` `url-slugs` compatibility map + `Dropin::writeConfig()`)
+	 * so EvolutionCache continues recognizing `/<lang>/` prefixes after TranslatePress is removed!
+	 */
+	public static function syncLangPrefixes(): void {
+		$src     = Router::sourceLang();
+		$targets = Options::targetLangs();
+		$slugs   = array( $src => $src );
+		foreach ( $targets as $lc ) {
+			$slugs[ $lc ] = $lc;
+		}
+		$trp = get_option( 'trp_settings', array() );
+		if ( ! is_array( $trp ) ) {
+			$trp = array();
+		}
+		$trp['default-language']                     = $src;
+		$trp['add-subdirectory-to-default-language'] = 'no';
+		$trp['url-slugs']                            = $slugs;
+		update_option( 'trp_settings', $trp, false );
+
+		if ( class_exists( '\\FeatherCache\\Dropin' ) && method_exists( '\\FeatherCache\\Dropin', 'writeConfig' ) ) {
+			try {
+				\FeatherCache\Dropin::writeConfig();
+			} catch ( \Throwable $e ) {
+				// Fail-open.
+			}
+		}
+	}
 }

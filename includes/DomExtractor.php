@@ -172,7 +172,8 @@ final class DomExtractor {
 	}
 
 	/**
-	 * Fetch clean unprefixed source-language HTML via local loopback (bypasses page cache optimizations).
+	 * Fetch clean unprefixed source-language HTML via fast local loopback (127.0.0.1 first to bypass CDN/WAF latency,
+	 * with automatic fallback to public URL on non-standard ports/hosts).
 	 */
 	public static function fetchSourceHtml( string $srcUrl ): string {
 		$fetchUrl = add_query_arg(
@@ -182,6 +183,37 @@ final class DomExtractor {
 			),
 			$srcUrl
 		);
+
+		$host   = (string) parse_url( $fetchUrl, PHP_URL_HOST );
+		$scheme = strtolower( (string) parse_url( $fetchUrl, PHP_URL_SCHEME ) );
+		$port   = parse_url( $fetchUrl, PHP_URL_PORT );
+		$path   = (string) parse_url( $fetchUrl, PHP_URL_PATH );
+		$query  = (string) parse_url( $fetchUrl, PHP_URL_QUERY );
+
+		// Fast internal container/Apache loopback when running on standard 80/443 without custom port.
+		if ( '' !== $host && null === $port && ! in_array( $host, array( '127.0.0.1', 'localhost' ), true ) ) {
+			$localUrl  = 'http://127.0.0.1' . ( '' !== $path ? $path : '/' ) . ( '' !== $query ? '?' . $query : '' );
+			$localResp = wp_remote_get(
+				$localUrl,
+				array(
+					'timeout'     => 10,
+					'redirection' => 0,
+					'sslverify'   => false,
+					'headers'     => array(
+						'Host'              => $host,
+						'X-Forwarded-Proto' => '' !== $scheme ? $scheme : 'https',
+						'User-Agent'        => 'EvolutionTranslate-Extractor/' . EVOT_VERSION,
+					),
+				)
+			);
+			if ( ! is_wp_error( $localResp ) && 200 === (int) wp_remote_retrieve_response_code( $localResp ) ) {
+				$localBody = (string) wp_remote_retrieve_body( $localResp );
+				if ( '' !== $localBody && false !== stripos( $localBody, '<html' ) ) {
+					return $localBody;
+				}
+			}
+		}
+
 		$resp = wp_remote_get(
 			$fetchUrl,
 			array(

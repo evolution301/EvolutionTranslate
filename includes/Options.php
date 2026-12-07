@@ -344,6 +344,9 @@ final class Options {
 		$next = self::sanitize( array_merge( $current, $patch ) );
 		update_option( self::OPT, $next, true );
 		self::$cache = $next;
+		if ( class_exists( CacheBridge::class ) && method_exists( CacheBridge::class, 'syncLangPrefixes' ) ) {
+			CacheBridge::syncLangPrefixes();
+		}
 		return $next;
 	}
 

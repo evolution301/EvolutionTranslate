@@ -2,6 +2,13 @@
 
 All notable changes to **EvolutionTranslate** are documented in this file.
 
+## [1.0.1] - 2026-12-07
+
+### Fixed & Improved
+- **EvolutionCache (`FeatherCache`) Full-Page Cache Key Isolation (`Router`)**: Scoped `$_SERVER['REQUEST_URI']` prefix stripping strictly inside `do_parse_request` / `parse_request` and immediately restored the localized `/<lang>/...` URI afterward so outer page caches and redirect MU-plugins always observe the true language path.
+- **15ms Local Container Loopback Extractor (`DomExtractor`)**: Prioritized direct `127.0.0.1` loopback with `Host` + `X-Forwarded-Proto` headers to bypass Cloudflare round-trip latency and WAF during bulk page bundle extraction.
+- **Directory Prefix Sync (`CacheBridge`)**: Automatically syncs active `EvolutionTranslate` target language slugs into `EvolutionCache` `config.json` when TranslatePress is deactivated.
+
 ## [1.0.0] - 2026-12-07
 
 ### Added

@@ -34,6 +34,13 @@ final class Router {
 	private static $originalRequestUri = '';
 
 	/**
+	 * Stripped inner WordPress URI (without `/<lang>`) used solely during `WP::parse_request()`.
+	 *
+	 * @var string
+	 */
+	private static $strippedRequestUri = '';
+
+	/**
 	 * Whether the current request matched a target language prefix.
 	 *
 	 * @var bool
@@ -41,7 +48,11 @@ final class Router {
 	private static $isTranslatedRequest = false;
 
 	/**
-	 * Boot early URL prefix interception & output buffering.
+	 * Boot early URL prefix detection & output buffering.
+	 *
+	 * Keeps `$_SERVER['REQUEST_URI']` untouched (`/<lang>/...`) outside `WP::parse_request()`
+	 * so EvolutionCache (`FeatherCache`), redirect MU-plugins, and theme templates always see
+	 * the true localized request URI!
 	 */
 	public static function boot(): void {
 		$src               = strtolower( (string) Options::get( 'source_lang', 'en' ) );
@@ -92,8 +103,12 @@ final class Router {
 				self::$currentLang         = $cand;
 				self::$isTranslatedRequest = true;
 
-				$strippedPath           = '/' . ltrim( $rest, '/' );
-				$_SERVER['REQUEST_URI'] = $strippedPath . ( '' !== $query ? '?' . $query : '' );
+				$strippedPath             = '/' . ltrim( $rest, '/' );
+				self::$strippedRequestUri = $strippedPath . ( '' !== $query ? '?' . $query : '' );
+
+				// Strip `/<lang>` ONLY while `WP::parse_request()` runs, then immediately restore `$_SERVER['REQUEST_URI']`!
+				add_filter( 'do_parse_request', array( __CLASS__, 'enterParseRequest' ), 1, 3 );
+				add_action( 'parse_request', array( __CLASS__, 'leaveParseRequest' ), 1 );
 
 				// Prevent WordPress canonical redirect from bouncing `/es/about/` back to `/about/`.
 				add_filter( 'redirect_canonical', array( __CLASS__, 'filterCanonicalRedirect' ), 10, 2 );
@@ -106,6 +121,29 @@ final class Router {
 					add_action( 'template_redirect', array( __CLASS__, 'startOutputBuffer' ), -9999 );
 				}
 			}
+		}
+	}
+
+	/**
+	 * Temporarily swap `$_SERVER['REQUEST_URI']` to unprefixed path right as `WP::parse_request()` starts.
+	 *
+	 * @param bool   $bool             Whether to parse request.
+	 * @param \WP    $wp               WP instance.
+	 * @param mixed  $extra_query_vars Extra query vars.
+	 */
+	public static function enterParseRequest( $bool, $wp = null, $extra_query_vars = null ) {
+		if ( self::$isTranslatedRequest && '' !== self::$strippedRequestUri ) {
+			$_SERVER['REQUEST_URI'] = self::$strippedRequestUri;
+		}
+		return $bool;
+	}
+
+	/**
+	 * Restore original `/<lang>/...` `$_SERVER['REQUEST_URI']` immediately after `WP::parse_request()` completes.
+	 */
+	public static function leaveParseRequest(): void {
+		if ( self::$isTranslatedRequest && '' !== self::$originalRequestUri ) {
+			$_SERVER['REQUEST_URI'] = self::$originalRequestUri;
 		}
 	}
 
