@@ -4,7 +4,7 @@ Tags: translation, multilingual, seo, hreflang, ai-localization
 Requires at least: 5.8
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 1.0.4
+Stable tag: 1.0.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -15,6 +15,9 @@ AI-native whole-page semantic localization engine with O(1) compiled PHP snapsho
 EvolutionTranslate replaces bloated legacy translation plugins with an O(1) zero-SQL compiled snapshot architecture, whole-sentence inline-tag reordering, a 95% Readiness Indexation Gate, Contact Form 7 inquiry language attribution, and native EvolutionCache synergy.
 
 == Changelog ==
+
+= 1.0.5 =
+* Added automatic + manual-compatible `BrandProfiler` (`includes/BrandProfiler.php`): automatically scans Homepage, About / About Us, and Contact / Contact Us (including Organization JSON-LD, H1/lead prose, certifications, trade acronyms, SKU codes, and contact emails) with zero external API cost to pre-populate `brand_context` and merge `protected_terms` non-destructively. Adds 1-click "Auto-Detect from Home / About / Contact" (and optional LLM polish) in Admin Tab 4, `POST /wp-json/evolutiontranslate/v1/profile/detect`, and `wp evolutiontranslate detect_profile` (154 regression assertions).
 
 = 1.0.4 =
 * Deepened EvolutionCache (`v2.3+`) sibling synergy: added `data-ec-keep="1"` to inline `#evot-switcher-css` (preventing Critical CSS clipping of mobile header/dock switchers), hooked `update_option_evolution_translate_settings` so WP Admin language changes instantly sync into EvolutionCache `config.json`, and stopped creating orphan `trp_settings` on fresh installs (138 regression assertions).

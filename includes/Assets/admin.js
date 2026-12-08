@@ -613,6 +613,46 @@
         });
       });
     }
+
+    function runBrandDetect(useLlm, btn) {
+      if (btn) btn.disabled = true;
+      var metaEl = document.getElementById('evotBrandDetectMeta');
+      toast(useLlm ? '正在读取首页 / About / Contact 并用 AI 深度润色...' : '正在从首页 / About / Contact 自动提取品牌人设与术语锁...');
+      api('/profile/detect', 'POST', { apply: false, merge_terms: true, use_llm: !!useLlm }).then(function (res) {
+        if (btn) btn.disabled = false;
+        if (!res || !res.ok) {
+          toast('提取失败，请检查是否已发布首页 / About / Contact 页面');
+          return;
+        }
+        var ctxEl = document.getElementById('evotBrandContext');
+        var termsEl = document.getElementById('evotProtectedTerms');
+        if (ctxEl && res.brand_context) {
+          ctxEl.value = res.brand_context;
+        }
+        if (termsEl && res.merged_protected_terms) {
+          termsEl.value = res.merged_protected_terms;
+        }
+        var srcNames = (res.sources || []).map(function (s) { return s.title || s.slug || s.role; });
+        var summary = '已自动扫描：' + (srcNames.length ? srcNames.join(' · ') : '站点标题与副标题')
+          + '，共识别 ' + ((res.terms || []).length) + ' 个禁译词并合并至下方输入框'
+          + (res.used_llm ? '（已用大模型润色）' : '（零 API 费本地提取）')
+          + '——可直接手动微调后点击保存。';
+        if (metaEl) {
+          metaEl.textContent = summary;
+          metaEl.style.display = 'block';
+        }
+        toast('提取完成！请核对或手动微调后点击保存');
+      });
+    }
+
+    var btnDetect = document.getElementById('evotBtnDetectBrand');
+    if (btnDetect) {
+      btnDetect.addEventListener('click', function () { runBrandDetect(false, btnDetect); });
+    }
+    var btnDetectLlm = document.getElementById('evotBtnDetectBrandLlm');
+    if (btnDetectLlm) {
+      btnDetectLlm.addEventListener('click', function () { runBrandDetect(true, btnDetectLlm); });
+    }
   }
 
   document.addEventListener('DOMContentLoaded', function () {

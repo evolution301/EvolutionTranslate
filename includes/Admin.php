@@ -699,14 +699,26 @@ final class Admin {
 
 							<div class="evos-grid-2">
 								<div class="evos-card">
-									<div class="evos-card__head"><h2>企业行业人设 &amp; 禁译品牌型号锁</h2></div>
+									<div class="evos-card__head">
+										<div>
+											<h2>企业行业人设 &amp; 禁译品牌型号锁</h2>
+											<div class="evos-muted" style="font-size:12px;margin-top:3px;">自动与手动兼容：可一键从首页 / About / Contact 自动提取，也可随时手动微调。</div>
+										</div>
+										<div class="evos-btn-row">
+											<button type="button" class="evos-btn evos-btn--sec" id="evotBtnDetectBrand">从首页 / About / Contact 自动提取</button>
+											<?php if ( '' !== trim( (string) ( $opts['llm_api_key'] ?? '' ) ) ) : ?>
+												<button type="button" class="evos-btn evos-btn--sec" id="evotBtnDetectBrandLlm" title="使用 Tab 5 已配置的大模型进一步润色品牌人设">AI 深度润色</button>
+											<?php endif; ?>
+										</div>
+									</div>
+									<div id="evotBrandDetectMeta" class="evos-muted" style="font-size:12px;margin:-4px 0 10px;display:none;"></div>
 									<div class="evos-field">
-										<label class="evos-lbl">站点业务背景提示词（AI 翻译每次必读）</label>
-										<textarea rows="3" name="<?php echo esc_attr( Options::OPT ); ?>[brand_context]" class="evos-textarea"><?php echo esc_textarea( (string) $opts['brand_context'] ); ?></textarea>
+										<label class="evos-lbl">站点业务背景提示词（AI 翻译每次必读 · 支持自动生成与手动修改）</label>
+										<textarea rows="3" id="evotBrandContext" name="<?php echo esc_attr( Options::OPT ); ?>[brand_context]" class="evos-textarea"><?php echo esc_textarea( (string) $opts['brand_context'] ); ?></textarea>
 									</div>
 									<div class="evos-field evos-mt-10">
-										<label class="evos-lbl">禁译品牌词与认证专有名词（每行一个，型号如 G2059 / 40HQ 已自动正则保护）</label>
-										<textarea rows="4" name="<?php echo esc_attr( Options::OPT ); ?>[protected_terms]" class="evos-textarea evos-mono"><?php echo esc_textarea( (string) $opts['protected_terms'] ); ?></textarea>
+										<label class="evos-lbl">禁译品牌词与认证专有名词（每行一个 · 自动提取时会保留并合并已有手工词条）</label>
+										<textarea rows="4" id="evotProtectedTerms" name="<?php echo esc_attr( Options::OPT ); ?>[protected_terms]" class="evos-textarea evos-mono"><?php echo esc_textarea( (string) $opts['protected_terms'] ); ?></textarea>
 									</div>
 									<div class="evos-field evos-mt-10">
 										<label class="evos-lbl">行业强制术语表 JSON（示例：<code>{"Modular Sofa": {"es": "Sofá modular a medida"}}</code>）</label>

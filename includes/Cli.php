@@ -120,6 +120,38 @@ final class Cli extends \WP_CLI_Command {
 	}
 
 	/**
+	 * Auto-detect brand context & protected terms from Home / About / Contact pages.
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--apply]
+	 * : Save detected context and merged protected terms into options.
+	 *
+	 * [--llm]
+	 * : Optionally polish brand context using the configured LLM provider.
+	 */
+	public function detect_profile( array $args, array $assoc_args ): void {
+		$apply  = isset( $assoc_args['apply'] );
+		$useLlm = isset( $assoc_args['llm'] );
+		$res    = BrandProfiler::detect( $useLlm );
+		$merged = BrandProfiler::mergeProtectedTerms( (string) Options::get( 'protected_terms', '' ), (array) ( $res['terms'] ?? array() ) );
+
+		\WP_CLI::log( 'Scanned pages: ' . count( (array) ( $res['sources'] ?? array() ) ) );
+		\WP_CLI::log( 'Brand Context: ' . (string) $res['brand_context'] );
+		\WP_CLI::log( 'Protected Terms (' . count( (array) $res['terms'] ) . '): ' . implode( ', ', (array) $res['terms'] ) );
+
+		if ( $apply && '' !== trim( (string) $res['brand_context'] ) ) {
+			Options::patch(
+				array(
+					'brand_context'   => (string) $res['brand_context'],
+					'protected_terms' => $merged,
+				)
+			);
+			\WP_CLI::success( 'Applied auto-detected brand context and merged protected terms.' );
+		}
+	}
+
+	/**
 	 * Rotate `X-EvolutionTranslate-Key`.
 	 */
 	public function rotate_key(): void {

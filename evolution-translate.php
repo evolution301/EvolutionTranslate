@@ -3,7 +3,7 @@
  * Plugin Name:       EvolutionTranslate
  * Plugin URI:        https://github.com/evolution301/EvolutionTranslate
  * Description:       AI 原生整页语义多语言引擎（O(1) 编译态快照零慢查询 + <b1>/<a1> 块级语序重排 + 95% 完稿收录门禁 + SHA-1 静态页永久锁 + 日更文章异步队列 + 反重力 AI 接管 REST API + EvolutionCache 联动）。
- * Version:           1.0.4
+ * Version:           1.0.5
  * Update URI:        https://github.com/evolution301/EvolutionTranslate
  * Requires at least: 5.8
  * Requires PHP:      7.4
@@ -17,7 +17,7 @@ namespace EvolutionTranslate {
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'EVOT_VERSION', '1.0.4' );
+define( 'EVOT_VERSION', '1.0.5' );
 define( 'EVOT_FILE', __FILE__ );
 define( 'EVOT_DIR', __DIR__ . '/' );
 define( 'EVOT_CACHE_DIR', WP_CONTENT_DIR . '/cache/evolution-translate/' );
@@ -26,6 +26,7 @@ require_once EVOT_DIR . 'includes/Languages.php';
 require_once EVOT_DIR . 'includes/Options.php';
 require_once EVOT_DIR . 'includes/BundleStore.php';
 require_once EVOT_DIR . 'includes/Glossary.php';
+require_once EVOT_DIR . 'includes/BrandProfiler.php';
 require_once EVOT_DIR . 'includes/CacheBridge.php';
 require_once EVOT_DIR . 'includes/Router.php';
 require_once EVOT_DIR . 'includes/DomExtractor.php';
@@ -76,6 +77,7 @@ final class Plugin {
 	public static function activate(): void {
 		BundleStore::install();
 		Options::ensureDefaults();
+		BrandProfiler::maybeAutoSeedDefaults();
 		BundleStore::ensureCacheDir();
 		CacheBridge::syncLangPrefixes();
 		QueueWorker::scheduleCron();

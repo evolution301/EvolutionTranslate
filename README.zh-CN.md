@@ -5,7 +5,7 @@
 [![Release](https://img.shields.io/github/v/release/evolution301/EvolutionTranslate?color=09090b)](https://github.com/evolution301/EvolutionTranslate/releases)
 [![WordPress](https://img.shields.io/badge/WordPress-5.8%2B-09090b)](https://wordpress.org/)
 [![PHP](https://img.shields.io/badge/PHP-7.4%2B-09090b)](https://www.php.net/)
-[![Tests](https://img.shields.io/badge/Assertions-138%20Passed-09090b)](#验证与开发)
+[![Tests](https://img.shields.io/badge/Assertions-154%20Passed-09090b)](#验证与开发)
 [![License](https://img.shields.io/badge/License-GPL--2.0--or--later-09090b)](./LICENSE)
 
 **核心一句话**：把传统多语言插件的“碎词机翻 + 大表慢查询 + 拖垮 Google 收录”彻底重写——**前台 `0` 次 SQL 查询、整句级母语语序重排、未满 `95%` 自动防收录保护、静态页一次精翻永久锁死、日更博客全自动翻译，并通过开放 REST API 原生支持任意 AI Agent（Antigravity 反重力 / Claude Code (CC) / Codex / ZCode / DSH / Cursor 等）一键零 API 费远程接管。**
@@ -92,10 +92,13 @@
      <?php if ( function_exists( 'evolution_translate_switcher' ) ) { evolution_translate_switcher(); } ?>
      ```
 
-### 第 2 步：设定品牌人设、术语锁与 SEO（Tab 4：`品牌语义、术语锁与 SEO`）
-这是拉开“母语买手质感”和“廉价机翻”差距的最关键一步：
-1. **填写 `品牌行业人设 (Brand Context)`**：用 2–4 句话告诉 AI 你是谁、卖给谁、专业调性是什么（例如：*“佛山源头软体家具 OEM/ODM 工厂，面向欧美与中东酒店工程与家具批发商，保持建筑级克制专业语气，禁止夸张电商口水话”*）；
-2. **填写 `术语与禁译词锁 (Protected Terms)`**：把品牌名、产品型号 SKU（如 `NV-550`、`G2059`）、标准代号（`ISO 9001:2015`、`BS 5852`、`40HQ`、`MOQ`）填入，确保任何语种下 100% 原样保留；
+### 第 2 步：设定品牌人设、术语锁与 SEO（Tab 4：`品牌语义、术语锁与 SEO` · **自动 + 手动双兼容**）
+这是拉开“母语买手质感”和“廉价机翻”差距的最关键一步——**无需从零手写，插件已支持全自动识别 + 随时手动微调**：
+1. **一键自动提取（零 API 费，自动扫描 首页 / About / Contact Us）**：
+   - 首次启用时，插件会自动从站点标题、**首页**、**About / About Us**、**Contact / Contact Us**（含 `Organization` JSON-LD、主标题、首段摘要、认证编号、贸易术语、SKU 型号及联系邮箱）预填真实品牌背景；
+   - 网站改版后，随时在 Tab 4 点击 **「从首页 / About / Contact 自动提取」** 即可秒级重新抓取并**合并保留**你之前手工写好的词条（绝不粗暴覆盖）；若已在 Tab 5 配置大模型 Key，还可点 **「AI 深度润色」** 进一步精炼人设。
+2. **随时手动微调 `品牌行业人设 (Brand Context)` 与 `术语锁 (Protected Terms)`**：
+   - 自动填入输入框后，你可以直接增删改调性说明或补充专属品牌词/型号（如 `NV-550`、`ISO 9001:2015`、`BS 5852`、`40HQ`、`MOQ`），确认满意后点击保存。
 3. **确认 `95% 完稿收录门禁`**：建议保持默认 **`95%`**（全站翻译就绪前自动保护 Google 收录不被半成品污染）。
 
 ### 第 3 步：选择翻译引擎 / 迁移旧站（Tab 5：`反重力 AI 接管 & 自动队列`）
@@ -128,6 +131,7 @@
 |---|---|---|
 | `/status` | `GET` | 读取全站语种、95% 门禁覆盖率、快照数与队列状态 |
 | `/settings` | `GET` / `POST` | 读写品牌行业人设、禁译词锁与门禁阈值 |
+| `/profile/detect` | `POST` | 自动扫描首页 / About / Contact 生成品牌人设与合并术语锁（零 API 费，可选 `use_llm` 与 `apply`） |
 | `/pages` | `GET` | 列出各页面在指定语种下的覆盖率与索引放行状态 |
 | `/batches` | `GET` | 按页拉取整页语义包（含 Track A SEO + Track B `<b1>/<a1>` 块级正文） |
 | `/push` | `POST` | 批量推回译文（传 `status: 2` 永久锁死），自动重编快照并刷新缓存 |
@@ -147,6 +151,7 @@ wp evolutiontranslate scan         # 扫描已发布页面/文章并更新覆盖
 wp evolutiontranslate compile      # 重编全部 O(1) PHP 静态快照并清缓存
 wp evolutiontranslate queue        # 推进/检查后台异步翻译队列
 wp evolutiontranslate import_trp   # CLI 模式导入 TranslatePress status=2 译文
+wp evolutiontranslate detect_profile --apply  # 自动从首页/About/Contact 提取并合并品牌人设与术语锁
 wp evolutiontranslate rotate_key   # 一键轮换 REST API 接管密钥
 ```
 
@@ -184,7 +189,7 @@ wp evolutiontranslate rotate_key   # 一键轮换 REST API 接管密钥
 
 ## 验证与开发
 
-本插件自带零外部依赖的回归测试套件（`v1.0.4` 共 **138 项断言**）：
+本插件自带零外部依赖的回归测试套件（`v1.0.5` 共 **154 项断言**）：
 
 ```bash
 php -l evolution-translate.php

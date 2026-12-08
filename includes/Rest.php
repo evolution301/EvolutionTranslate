@@ -212,6 +212,16 @@ final class Rest {
 				'callback'            => array( __CLASS__, 'postTestLlm' ),
 			)
 		);
+
+		register_rest_route(
+			self::NS,
+			'/profile/detect',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'postDetectProfile' ),
+			)
+		);
 	}
 
 	/**
@@ -730,5 +740,37 @@ final class Rest {
 	 */
 	public static function postTestLlm(): \WP_REST_Response {
 		return new \WP_REST_Response( LlmClient::testConnection(), 200 );
+	}
+
+	/**
+	 * 16) POST `/profile/detect`: Auto-detect brand context & protected terms from Home / About / Contact.
+	 * Supports preview (`apply=false`, default for Admin UI) OR direct apply (`apply=true`, for AI agents),
+	 * always merging with existing manual `protected_terms` when `merge_terms` is true.
+	 */
+	public static function postDetectProfile( \WP_REST_Request $request ): \WP_REST_Response {
+		$data       = (array) $request->get_json_params();
+		$useLlm     = ! empty( $data['use_llm'] );
+		$apply      = ! empty( $data['apply'] );
+		$mergeTerms = ! array_key_exists( 'merge_terms', $data ) || ! empty( $data['merge_terms'] );
+
+		$res    = BrandProfiler::detect( $useLlm );
+		$merged = $mergeTerms
+			? BrandProfiler::mergeProtectedTerms( (string) Options::get( 'protected_terms', '' ), (array) ( $res['terms'] ?? array() ) )
+			: (string) ( $res['protected_terms'] ?? '' );
+
+		$res['merged_protected_terms'] = $merged;
+		$res['applied']                = false;
+
+		if ( $apply && '' !== trim( (string) ( $res['brand_context'] ?? '' ) ) ) {
+			Options::patch(
+				array(
+					'brand_context'   => (string) $res['brand_context'],
+					'protected_terms' => $merged,
+				)
+			);
+			$res['applied'] = true;
+		}
+
+		return new \WP_REST_Response( $res, 200 );
 	}
 }
