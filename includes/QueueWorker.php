@@ -181,7 +181,7 @@ final class QueueWorker {
 			return array(
 				'ok'        => false,
 				'processed' => 0,
-				'message'   => 'LLM API Key 未配置；待译队列已就绪，可通过反重力 AI 直接接管翻译或填写 API Key 自动运行。',
+				'message'   => 'LLM API Key 未配置；待译队列已就绪，可通过任意 AI 编程助手接管翻译或填写 API Key 自动运行。',
 			);
 		}
 

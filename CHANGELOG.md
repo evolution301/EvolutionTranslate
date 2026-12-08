@@ -2,6 +2,12 @@
 
 All notable changes to **EvolutionTranslate** are documented in this file.
 
+## [1.0.6] - 2026-12-08
+
+### Improved
+- **Tool-Agnostic AI Takeover UI (`Admin`, `admin.js`, `LlmClient`, `QueueWorker`, `Updater`)**: Replaced single-tool branding with neutral "AI 接管 & 自动队列" / "模式 A · AI 助手零 API 费全程接管" copy supporting Cursor, Claude Code, Codex, Antigravity, and any HTTP-capable AI coding agent.
+- **Large-Catalog Snapshot Capacity (`BundleStore`)**: Raised `compileSnapshot()` global snapshot cap from `25,000` to `100,000` segments per language so 600+ page/product catalogs never truncate.
+
 ## [1.0.5] - 2026-12-08
 
 ### Added

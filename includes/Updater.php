@@ -307,7 +307,7 @@ final class Updater {
 			'tested'        => '6.8',
 			'download_link' => $rel ? $rel['package'] : '',
 			'sections'      => array(
-				'description' => 'AI 原生整页语义多语言引擎（O(1) 编译态快照 + &lt;b1&gt;/&lt;a1&gt; 块级语序重排 + 95% Google 收录门禁 + 反重力 AI 全程接管）。',
+				'description' => 'AI 原生整页语义多语言引擎（O(1) 编译态快照 + &lt;b1&gt;/&lt;a1&gt; 块级语序重排 + 95% Google 收录门禁 + 开放 AI 接管 REST API）。',
 				'changelog'   => nl2br( esc_html( $rel ? (string) $rel['notes'] : 'Initial v1.0.0 release.' ) ),
 			),
 		);

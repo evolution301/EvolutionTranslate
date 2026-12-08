@@ -193,7 +193,7 @@ final class BundleStore {
 		if ( 0 === $post_id ) {
 			$rows = $wpdb->get_results(
 				$wpdb->prepare(
-					"SELECT seg_hash, translated_text FROM {$segTbl} WHERE lang = %s AND status >= 1 AND translated_text <> '' ORDER BY post_id ASC, id ASC LIMIT 25000",
+					"SELECT seg_hash, translated_text FROM {$segTbl} WHERE lang = %s AND status >= 1 AND translated_text <> '' ORDER BY post_id ASC, id ASC LIMIT 100000",
 					$lang
 				),
 				ARRAY_A

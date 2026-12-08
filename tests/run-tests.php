@@ -475,19 +475,19 @@ evot_assert( isset( $GLOBALS['_evot_mock_options']['trp_settings']['url-slugs'][
 require_once EVOT_DIR . 'includes/BrandProfiler.php';
 
 $sampleSources = array(
-	'site_name' => 'Neveitalia Furniture | Foshan OEM Factory',
+	'site_name' => 'AcmeStudio Furniture | OEM Factory',
 	'tagline'   => 'Direct B2B Upholstered Furniture Manufacturer',
-	'home_url'  => 'https://neveitaliafurniture.com/',
+	'home_url'  => 'https://acmestudio.example/',
 	'pages'     => array(
 		array(
 			'role'      => 'home',
 			'post_id'   => 2,
 			'slug'      => 'home',
 			'title'     => 'Home',
-			'meta_desc' => 'Direct Foshan upholstered furniture manufacturer since 2006.',
-			'html'      => '<h1>Whole-Home Upholstered Furniture Manufacturer From Foshan China</h1>'
-				. '<p>100,000 m2 factory producing OEM sofas (model NV-550, G2059) under ISO 9001:2015 and FSC-C023485 with BS 5852 options and 40HQ container export.</p>'
-				. '<script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"Neveitalia","address":{"addressLocality":"Foshan","addressRegion":"Guangdong","addressCountry":"China"}}</script>',
+			'meta_desc' => 'Direct upholstered furniture manufacturer since 2006.',
+			'html'      => '<h1>Whole-Home Upholstered Furniture Manufacturer From Milan Italy</h1>'
+				. '<p>100,000 m2 factory producing OEM sofas (model AC-550, M2059) under ISO 9001:2015 and FSC-C099999 with BS 5852 options and 40HQ container export.</p>'
+				. '<script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization","name":"AcmeStudio","address":{"addressLocality":"Milan","addressRegion":"Lombardy","addressCountry":"Italy"}}</script>',
 		),
 		array(
 			'role'      => 'about',
@@ -495,7 +495,7 @@ $sampleSources = array(
 			'slug'      => 'about',
 			'title'     => 'About Us',
 			'meta_desc' => '',
-			'html'      => '<h1>About Neveitalia</h1><p>Operating a 100,000 m2 production base and 20,000 m2 showroom for global hospitality and wholesale buyers with MOQ 10 pcs.</p>',
+			'html'      => '<h1>About AcmeStudio</h1><p>Operating a 100,000 m2 production base and 20,000 m2 showroom for global hospitality and wholesale buyers with MOQ 10 pcs.</p>',
 		),
 		array(
 			'role'      => 'contact',
@@ -503,30 +503,30 @@ $sampleSources = array(
 			'slug'      => 'contact-us',
 			'title'     => 'Contact Us',
 			'meta_desc' => '',
-			'html'      => '<h1>Contact Us</h1><p>Email our export desk at sales@neveitaliafurniture.com for FOB and DDP quotes.</p>',
+			'html'      => '<h1>Contact Us</h1><p>Email our export desk at sales@acmestudio.example for FOB and DDP quotes.</p>',
 		),
 	),
 );
 
 $prof = \EvolutionTranslate\BrandProfiler::analyzeFromSources( $sampleSources );
 evot_assert( true === $prof['ok'], 'BrandProfiler returns ok=true' );
-evot_assert( 'Neveitalia' === $prof['brand_name'], 'BrandProfiler extracts Organization name from JSON-LD' );
-evot_assert( 'Foshan, Guangdong, China' === $prof['location'], 'BrandProfiler extracts location from JSON-LD address' );
+evot_assert( 'AcmeStudio' === $prof['brand_name'], 'BrandProfiler extracts Organization name from JSON-LD' );
+evot_assert( 'Milan, Lombardy, Italy' === $prof['location'], 'BrandProfiler extracts location from JSON-LD address' );
 evot_assert( true === $prof['is_b2b'], 'BrandProfiler detects B2B trade vocabulary' );
 evot_assert( 3 === count( $prof['sources'] ), 'BrandProfiler tracks all 3 scanned pages (Home, About, Contact)' );
 evot_assert( false !== strpos( $prof['brand_context'], 'Whole-Home Upholstered Furniture Manufacturer' ), 'BrandProfiler incorporates Homepage H1 into brand_context' );
-evot_assert( false !== strpos( $prof['brand_context'], 'Foshan, Guangdong, China' ), 'BrandProfiler incorporates location into brand_context' );
+evot_assert( false !== strpos( $prof['brand_context'], 'Milan, Lombardy, Italy' ), 'BrandProfiler incorporates location into brand_context' );
 evot_assert( in_array( 'ISO 9001:2015', $prof['terms'], true ), 'BrandProfiler detects ISO 9001:2015 certification' );
-evot_assert( in_array( 'FSC-C023485', $prof['terms'], true ), 'BrandProfiler detects FSC-C023485 code' );
+evot_assert( in_array( 'FSC-C099999', $prof['terms'], true ), 'BrandProfiler detects FSC-C099999 code' );
 evot_assert( in_array( 'BS 5852', $prof['terms'], true ), 'BrandProfiler detects BS 5852 standard' );
 evot_assert( in_array( '40HQ', $prof['terms'], true ) && in_array( 'MOQ', $prof['terms'], true ), 'BrandProfiler detects B2B trade acronyms (40HQ, MOQ)' );
-evot_assert( in_array( 'NV-550', $prof['terms'], true ) && in_array( 'G2059', $prof['terms'], true ), 'BrandProfiler detects model SKU codes' );
-evot_assert( in_array( 'sales@neveitaliafurniture.com', $prof['terms'], true ), 'BrandProfiler protects Contact page email verbatim' );
+evot_assert( in_array( 'AC-550', $prof['terms'], true ) && in_array( 'M2059', $prof['terms'], true ), 'BrandProfiler detects model SKU codes' );
+evot_assert( in_array( 'sales@acmestudio.example', $prof['terms'], true ), 'BrandProfiler protects Contact page email verbatim' );
 
 $mergedTerms = \EvolutionTranslate\BrandProfiler::mergeProtectedTerms( "CustomManualBrand\niso 9001:2015", $prof['terms'] );
 evot_assert( 0 === strpos( $mergedTerms, 'CustomManualBrand' ), 'mergeProtectedTerms preserves manual user terms first' );
 evot_assert( 1 === substr_count( strtolower( $mergedTerms ), 'iso 9001:2015' ), 'mergeProtectedTerms deduplicates case-insensitively' );
-evot_assert( false !== strpos( $mergedTerms, 'FSC-C023485' ), 'mergeProtectedTerms appends newly detected terms' );
+evot_assert( false !== strpos( $mergedTerms, 'FSC-C099999' ), 'mergeProtectedTerms appends newly detected terms' );
 
 // Clean temporary test directory.
 $it = new RecursiveIteratorIterator(

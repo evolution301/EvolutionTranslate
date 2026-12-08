@@ -33,7 +33,7 @@ final class LlmClient {
 		if ( ! self::isConfigured() ) {
 			return array(
 				'ok'         => false,
-				'message'    => '未填写 LLM API Key（你仍可随时使用「反重力 AI 接管」零 API 费模式）。',
+				'message'    => '未填写 LLM API Key（你仍可随时使用「AI 助手接管」零 API 费模式）。',
 				'latency_ms' => 0.0,
 			);
 		}

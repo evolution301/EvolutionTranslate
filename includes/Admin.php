@@ -226,7 +226,7 @@ final class Admin {
 			'studio'    => '按页三栏双语校对台',
 			'switcher'  => '语种与前端切换器',
 			'glossary'  => '品牌语义、术语锁与 SEO',
-			'takeover'  => '反重力 AI 接管 & 自动队列',
+			'takeover'  => 'AI 接管 & 自动队列',
 		);
 		?>
 		<div class="wrap evos-wrap" id="evosApp">
@@ -773,16 +773,16 @@ final class Admin {
 				>
 					<div class="evos-panel-inner">
 						<div class="evos-grid-2">
-							<!-- Left Card: Mode A Antigravity 0-API-Cost Takeover -->
+							<!-- Left Card: Mode A AI Agent 0-API-Cost Takeover -->
 							<div class="evos-card">
 								<div class="evos-card__head">
-									<h2>模式 A · 反重力 AI 零 API 费全程接管</h2>
+									<h2>模式 A · AI 助手零 API 费全程接管</h2>
 									<span class="evos-chip"><span class="evos-dot evos-dot--ok"></span>会员主力省钱模式</span>
 								</div>
-								<p class="evos-hint">无需购买第三方翻译 API 额度，一键复制下方指令发给反重力（Antigravity / Claude Code / Cursor），AI 将直接按整页上下文精翻全站并写入 SHA-1 永久锁：</p>
+								<p class="evos-hint">无需购买第三方翻译 API 额度，一键复制下方指令发给任意 AI 编程工具（Cursor / Claude Code / Codex / Antigravity 等），AI 将直接按整页上下文精翻全站并写入 SHA-1 永久锁：</p>
 								<pre class="evos-codebox evos-mono" id="evotTakeoverPrompt"><?php echo esc_html( $aiPrompt ); ?></pre>
 								<div class="evos-btn-row evos-mt-10">
-									<button type="button" class="evos-btn evos-btn--pri" id="evotBtnCopyPrompt">一键复制反重力接管指令</button>
+									<button type="button" class="evos-btn evos-btn--pri" id="evotBtnCopyPrompt">一键复制 AI 接管指令</button>
 									<button type="button" class="evos-btn evos-btn--sec" id="evotBtnRotateKey">轮换 X-EvolutionTranslate-Key</button>
 								</div>
 

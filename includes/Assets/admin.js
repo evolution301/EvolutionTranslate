@@ -558,7 +558,7 @@
         var pre = document.getElementById('evotTakeoverPrompt');
         if (pre && navigator.clipboard) {
           navigator.clipboard.writeText(pre.textContent);
-          toast('已复制反重力 AI 接管指令！');
+          toast('已复制 AI 接管指令！');
         }
       });
     }
