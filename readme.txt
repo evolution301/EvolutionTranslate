@@ -4,7 +4,7 @@ Tags: translation, multilingual, seo, hreflang, ai-localization
 Requires at least: 5.8
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 1.0.1
+Stable tag: 1.0.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -15,6 +15,12 @@ AI-native whole-page semantic localization engine with O(1) compiled PHP snapsho
 EvolutionTranslate replaces bloated legacy translation plugins with an O(1) zero-SQL compiled snapshot architecture, whole-sentence inline-tag reordering, a 95% Readiness Indexation Gate, Contact Form 7 inquiry language attribution, and native EvolutionCache synergy.
 
 == Changelog ==
+
+= 1.0.2 =
+* Fixed raw-text `<script>`/`<style>` and HTML comment tokenization lockups in `DomExtractor`, enabled `<textarea>` `placeholder`/`aria-label` localization, enforced strict 95% gate on untranslated archives while preserving Rank Math robots keys in `SeoHead`, and expanded full CF7 validation localization in `FormBridge` (118 regression assertions).
+
+= 1.0.1 =
+* Scoped `REQUEST_URI` prefix stripping to `parse_request` for EvolutionCache isolation, added 15ms loopback extractor, and synced language prefixes to EvolutionCache config.
 
 = 1.0.0 =
 * Initial public release with Evolution Suite VI 2.0 Leica Silver UI, 15 REST takeover endpoints, 95% Indexation Gate, and native GitHub Releases updater.

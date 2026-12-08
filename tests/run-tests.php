@@ -70,6 +70,39 @@ function add_query_arg( array $args, string $url ): string {
 	return $url . $sep . http_build_query( $args );
 }
 
+$GLOBALS['_evot_mock_view'] = array(
+	'is_singular'   => true,
+	'is_front_page' => false,
+	'is_home'       => false,
+	'is_404'        => false,
+	'is_search'     => false,
+	'queried_id'    => 42,
+);
+function is_singular(): bool {
+	return (bool) $GLOBALS['_evot_mock_view']['is_singular'];
+}
+function is_front_page(): bool {
+	return (bool) $GLOBALS['_evot_mock_view']['is_front_page'];
+}
+function is_home(): bool {
+	return (bool) $GLOBALS['_evot_mock_view']['is_home'];
+}
+function is_404(): bool {
+	return (bool) $GLOBALS['_evot_mock_view']['is_404'];
+}
+function is_search(): bool {
+	return (bool) $GLOBALS['_evot_mock_view']['is_search'];
+}
+function get_queried_object_id(): int {
+	return (int) $GLOBALS['_evot_mock_view']['queried_id'];
+}
+function url_to_postid( string $url ): int {
+	return ( false !== strpos( $url, '/modular-sofas/' ) ) ? 42 : 0;
+}
+function get_post_meta( int $post_id, string $key = '', bool $single = false ) {
+	return '';
+}
+
 require_once EVOT_DIR . 'includes/Languages.php';
 require_once EVOT_DIR . 'includes/Options.php';
 require_once EVOT_DIR . 'includes/BundleStore.php';
@@ -77,6 +110,7 @@ require_once EVOT_DIR . 'includes/Glossary.php';
 require_once EVOT_DIR . 'includes/Router.php';
 require_once EVOT_DIR . 'includes/DomExtractor.php';
 require_once EVOT_DIR . 'includes/FormBridge.php';
+require_once EVOT_DIR . 'includes/SeoHead.php';
 require_once EVOT_DIR . 'includes/Updater.php';
 
 use EvolutionTranslate\BundleStore;
@@ -86,6 +120,7 @@ use EvolutionTranslate\Glossary;
 use EvolutionTranslate\Languages;
 use EvolutionTranslate\Options;
 use EvolutionTranslate\Router;
+use EvolutionTranslate\SeoHead;
 use EvolutionTranslate\Updater;
 
 $assertions = 0;
@@ -238,6 +273,124 @@ evot_assert(
 	! Updater::isAllowedPackageUrl( 'https://evil.example.com/evolution-translate.zip' ),
 	'Arbitrary external host rejected'
 );
+
+// 9. Regression: Inline `<script>` containing `<` (`for(i=0;i<n;i++)`) & `<style>` must NOT lock `$skipDepth`,
+//    and `<textarea placeholder="...">` opening-tag attributes MUST be extracted & translated (inner value untouched).
+$scriptHtml = '<!doctype html><html lang="en"><head><title>Test</title></head><body>'
+	. '<script>for(var i=0;i<boxes.length;i++){var tpl="<p><strong>Do Not Touch</strong></p>";}</script>'
+	. '<style>.a > .b::after{content:"<p><em>CSS</em></p>";}</style>'
+	. '<div id="cookie-bar"><p>We use cookies to improve experience.</p><a href="/privacy-policy/">Privacy Policy</a></div>'
+	. '<textarea name="msg" placeholder="Your Requirement*" aria-label="Project details">Keep raw textarea value</textarea>'
+	. '<p>View Details →</p><code>a → b</code>'
+	. '</body></html>';
+
+$scriptSegs = DomExtractor::scanHtmlSegments( $scriptHtml );
+evot_assert( isset( $scriptSegs[ BundleStore::hash( 'We use cookies to improve experience.' ) ] ), 'Text after <script> with < operator extracted' );
+evot_assert( isset( $scriptSegs[ BundleStore::hash( 'Privacy Policy' ) ] ), 'Link text after <script> extracted' );
+evot_assert( isset( $scriptSegs[ BundleStore::hash( 'Your Requirement*' ) ] ), '<textarea placeholder> extracted' );
+evot_assert( isset( $scriptSegs[ BundleStore::hash( 'Project details' ) ] ), '<textarea aria-label> extracted' );
+evot_assert( ! isset( $scriptSegs[ BundleStore::hash( 'Keep raw textarea value' ) ] ), '<textarea> inner text remains skipped' );
+evot_assert( ! isset( $scriptSegs[ BundleStore::hash( 'Do Not Touch' ) ] ), 'HTML string inside <script> never extracted' );
+
+$esDir = BundleStore::ensureCacheDir( 'es' );
+$esMap = array(
+	BundleStore::hash( 'We use cookies to improve experience.' ) => 'Usamos cookies para mejorar la experiencia.',
+	BundleStore::hash( 'Privacy Policy' )                        => 'Política de privacidad',
+	BundleStore::hash( 'Your Requirement*' )                     => 'Sus requisitos*',
+	BundleStore::hash( 'Project details' )                       => 'Detalles del proyecto',
+	BundleStore::hash( 'View Details →' )                        => 'Ver detalles →',
+);
+file_put_contents( $esDir . 'global.php', "<?php\nreturn " . var_export( $esMap, true ) . ";\n" );
+file_put_contents( $esDir . 'bundle-99.php', "<?php\nreturn array();\n" );
+file_put_contents( $esDir . 'media-0.php', "<?php\nreturn array();\n" );
+
+$renderedEs = DomExtractor::renderTranslatedPage( $scriptHtml, 'es', 99 );
+evot_assert( false !== strpos( $renderedEs, 'for(var i=0;i<boxes.length;i++){var tpl="<p><strong>Do Not Touch</strong></p>";}' ), 'Inline <script> preserved byte-for-byte' );
+evot_assert( false !== strpos( $renderedEs, 'Usamos cookies para mejorar la experiencia.' ), 'Cookie text after <script> translated cleanly' );
+evot_assert( false !== strpos( $renderedEs, 'href="https://example.com/es/privacy-policy/"' ), 'Privacy Policy link localized after <script>' );
+evot_assert( false !== strpos( $renderedEs, 'placeholder="Sus requisitos*"' ), '<textarea placeholder> translated' );
+evot_assert( false !== strpos( $renderedEs, 'aria-label="Detalles del proyecto"' ), '<textarea aria-label> translated' );
+evot_assert( false !== strpos( $renderedEs, '>Keep raw textarea value</textarea>' ), '<textarea> inner value untouched' );
+
+// Standalone HTML fragment rendering (AJAX modals/cards without <body>).
+$fragRendered = DomExtractor::renderTranslatedPage( '<div class="modal"><a href="/privacy-policy/">Privacy Policy</a></div>', 'es', 99 );
+evot_assert( false !== strpos( $fragRendered, 'Política de privacidad' ) && false !== strpos( $fragRendered, '/es/privacy-policy/' ), 'HTML fragment without <body> translated and link-localized' );
+
+// HTML comment containing an unclosed <script> must NEVER swallow visible HTML before the next real </script>.
+$commentScriptHtml = '<!doctype html><html><body>'
+	. '<!-- legacy <script> var old = 1; -->'
+	. '<h2>Factory Direct Craftsmanship</h2>'
+	. '<script>for(var i=0;i<5;i++){}</script>'
+	. '<p>We use cookies to improve experience.</p>'
+	. '</body></html>';
+$commentScriptSegs = DomExtractor::scanHtmlSegments( $commentScriptHtml );
+evot_assert( isset( $commentScriptSegs[ BundleStore::hash( 'Factory Direct Craftsmanship' ) ] ), 'Text between HTML comment <script> and real <script> extracted' );
+evot_assert( isset( $commentScriptSegs[ BundleStore::hash( 'We use cookies to improve experience.' ) ] ), 'Text after real <script> still extracted when preceded by comment <script>' );
+$esMap[ BundleStore::hash( 'Factory Direct Craftsmanship' ) ] = 'Artesanía directa de fábrica';
+file_put_contents( $esDir . 'global.php', "<?php\nreturn " . var_export( $esMap, true ) . ";\n" );
+$renderedCommentScript = DomExtractor::renderTranslatedPage( $commentScriptHtml, 'es', 99 );
+evot_assert( false !== strpos( $renderedCommentScript, '<h2>Artesanía directa de fábrica</h2>' ), 'Visible heading after commented <script> translated cleanly' );
+evot_assert( false !== strpos( $renderedCommentScript, 'for(var i=0;i<5;i++){}' ), 'Real <script> still preserved after commented <script>' );
+
+// Arabic RTL arrow flip in prose while preserving <code>.
+$renderedArScript = DomExtractor::renderTranslatedPage( $scriptHtml, 'ar', 42 );
+evot_assert( false !== strpos( $renderedArScript, '<p>View Details ←</p>' ), 'Arabic RTL flips → to ← in text nodes' );
+evot_assert( false !== strpos( $renderedArScript, '<code>a → b</code>' ), 'Arabic RTL leaves → inside <code> untouched' );
+
+// 10. Regression: SeoHead archive gating & Rank Math sitemap term/author filtering (P0-2).
+Options::patch( array( 'target_langs' => array( 'es', 'ar' ) ) );
+BundleStore::updateCoverage( 'es', 0, 100.0 );
+BundleStore::updateCoverage( 'es', 42, 100.0 );
+BundleStore::updateCoverage( 'ar', 0, 100.0 );
+
+// Simulate translated category archive request (`/es/category/guides/`).
+$refLang = new ReflectionProperty( Router::class, 'currentLang' );
+$refLang->setAccessible( true );
+$refLang->setValue( null, 'es' );
+$refIsTrans = new ReflectionProperty( Router::class, 'isTranslatedRequest' );
+$refIsTrans->setAccessible( true );
+$refIsTrans->setValue( null, true );
+
+$GLOBALS['_evot_mock_view'] = array(
+	'is_singular'   => false,
+	'is_front_page' => false,
+	'is_home'       => false,
+	'is_404'        => false,
+	'is_search'     => false,
+	'queried_id'    => 0,
+);
+evot_assert( SeoHead::isCurrentRequestGated(), 'Translated non-singular archive is gated even when postId=0 is 100%' );
+$rmRobots = SeoHead::filterRankMathRobots( array( 'index' => 'index', 'follow' => 'follow', 'max-snippet' => 'max-snippet:-1' ) );
+evot_assert( 'noindex' === ( $rmRobots['index'] ?? '' ), 'Rank Math robots forced to noindex on untranslated archive' );
+evot_assert( 'follow' === ( $rmRobots['follow'] ?? '' ), 'Rank Math robots keeps follow on untranslated archive' );
+evot_assert( 'max-snippet:-1' === ( $rmRobots['max-snippet'] ?? '' ), 'Rank Math robots preserves associative keys (max-snippet)' );
+evot_assert( 1 === count( array_keys( $rmRobots, 'follow', true ) ), 'Rank Math robots has no duplicate follow values' );
+
+// Singular indexable post passes gate.
+$GLOBALS['_evot_mock_view']['is_singular'] = true;
+$GLOBALS['_evot_mock_view']['queried_id']  = 42;
+evot_assert( ! SeoHead::isCurrentRequestGated(), 'Singular post with 100% coverage passes gate' );
+
+// Sitemap filtering: `term` / `user` / unknown archive URLs must NOT receive foreign URLs; verified `post` DOES.
+$termEntry = SeoHead::filterRankMathSitemapEntry( array( 'loc' => 'https://example.com/category/guides/' ), 'term', (object) array( 'term_id' => 5 ) );
+$termXml   = SeoHead::appendRankMathMultilangUrls( "<url><loc>https://example.com/category/guides/</loc></url>\n", $termEntry );
+evot_assert( false === strpos( $termXml, '/es/category/guides/' ), 'Category term sitemap entry does NOT emit foreign URLs' );
+
+$unknownXml = SeoHead::appendRankMathMultilangUrls( "<url><loc>https://example.com/author/admin/</loc></url>\n", array( 'loc' => 'https://example.com/author/admin/' ) );
+evot_assert( false === strpos( $unknownXml, '/es/author/admin/' ), 'Unresolved author URL does NOT inherit postId=0 in sitemap' );
+
+$postEntry = SeoHead::filterRankMathSitemapEntry( array( 'loc' => 'https://example.com/modular-sofas/' ), 'post', (object) array( 'ID' => 42, 'post_type' => 'page' ) );
+$postXml   = SeoHead::appendRankMathMultilangUrls( "<url><loc>https://example.com/modular-sofas/</loc></url>\n", $postEntry );
+evot_assert( false !== strpos( $postXml, 'https://example.com/es/modular-sofas/' ), 'Verified 100% page DOES emit foreign URL in sitemap' );
+
+// 11. Regression: FormBridge expanded CF7 fallback messages across languages (P1-4).
+foreach ( array( 'es', 'ru', 'ar', 'fr', 'de', 'pt', 'it' ) as $lCode ) {
+	$_POST['_evot_lang'] = $lCode;
+	foreach ( array( 'invalid_required', 'invalid_email', 'invalid_tel', 'invalid_number', 'invalid_too_long', 'invalid_too_short', 'mail_sent_ng', 'spam' ) as $st ) {
+		$locMsg = FormBridge::localizeCf7Message( 'Default English CF7 message', $st );
+		evot_assert( 'Default English CF7 message' !== $locMsg && '' !== $locMsg, "CF7 fallback {$st} localized for {$lCode}" );
+	}
+}
 
 // Clean temporary test directory.
 $it = new RecursiveIteratorIterator(

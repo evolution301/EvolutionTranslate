@@ -49,7 +49,21 @@ final class SeoHead {
 	}
 
 	/**
-	 * Resolve effective post ID for the current frontend view (handles static front page cleanly).
+	 * Whether the current view is a non-singular, non-front-page archive/virtual view (category, tag, tax, author, date, search, 404).
+	 * These views have no dedicated per-post coverage bundle and must never inherit `postId = 0` homepage readiness.
+	 */
+	public static function isNonSingularArchiveView(): bool {
+		if ( is_singular() || is_front_page() ) {
+			return false;
+		}
+		if ( function_exists( 'is_home' ) && is_home() && (int) get_option( 'page_for_posts' ) > 0 ) {
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Resolve effective post ID for the current frontend view (handles static front page & posts page cleanly).
 	 */
 	public static function currentResolvedPostId(): int {
 		if ( is_singular() ) {
@@ -58,6 +72,10 @@ final class SeoHead {
 		if ( is_front_page() ) {
 			$frontId = (int) get_option( 'page_on_front' );
 			return $frontId > 0 ? $frontId : 0;
+		}
+		if ( function_exists( 'is_home' ) && is_home() ) {
+			$postsPageId = (int) get_option( 'page_for_posts' );
+			return $postsPageId > 0 ? $postsPageId : 0;
 		}
 		return 0;
 	}
@@ -68,6 +86,9 @@ final class SeoHead {
 	public static function isCurrentRequestGated(): bool {
 		if ( ! Router::isTranslatedRequest() || is_admin() ) {
 			return false;
+		}
+		if ( self::isNonSingularArchiveView() ) {
+			return true;
 		}
 		$postId = self::currentResolvedPostId();
 		return ! BundleStore::isIndexable( Router::currentLang(), $postId );
@@ -99,10 +120,10 @@ final class SeoHead {
 		if ( ! self::isCurrentRequestGated() ) {
 			return $robots;
 		}
-		unset( $robots['index'] );
-		$robots            = array_values( array_diff( $robots, array( 'index' ) ) );
-		$robots['index']   = 'noindex';
-		$robots['follow']  = 'follow';
+		unset( $robots['index'], $robots['follow'] );
+		$robots           = array_diff( $robots, array( 'index', 'follow' ) );
+		$robots['index']  = 'noindex';
+		$robots['follow'] = 'follow';
 		return $robots;
 	}
 
@@ -137,9 +158,9 @@ final class SeoHead {
 			}
 		}
 
-		// Q7: Only emit hreflang cluster if current request itself is indexable (never emit hreflang on a noindex gated page!).
+		// Q7: Only emit hreflang cluster if current request itself is indexable singular/front view (never emit hreflang on gated or untranslated archive pages!).
 		$targets = Options::targetLangs();
-		if ( Options::get( 'seo_hreflang', 1 ) && ! empty( $targets ) && ! self::isCurrentRequestGated() ) {
+		if ( Options::get( 'seo_hreflang', 1 ) && ! empty( $targets ) && ! self::isNonSingularArchiveView() && ! self::isCurrentRequestGated() ) {
 			$srcLang = Router::sourceLang();
 			$srcUrl  = Router::currentSourceUrl();
 			$srcInfo = Languages::get( $srcLang );
@@ -218,19 +239,22 @@ final class SeoHead {
 	 * @return array<string,mixed>|false
 	 */
 	public static function filterRankMathSitemapEntry( $url, $type, $object ) {
-		if ( is_array( $url ) && 'post' === $type && is_object( $object ) ) {
-			if ( isset( $object->post_type ) ) {
-				$url['_evot_pt'] = (string) $object->post_type;
-			}
-			if ( isset( $object->ID ) ) {
-				$url['_evot_id'] = (int) $object->ID;
+		if ( is_array( $url ) ) {
+			$url['_evot_type'] = (string) $type;
+			if ( 'post' === $type && is_object( $object ) ) {
+				if ( isset( $object->post_type ) ) {
+					$url['_evot_pt'] = (string) $object->post_type;
+				}
+				if ( isset( $object->ID ) ) {
+					$url['_evot_id'] = (int) $object->ID;
+				}
 			}
 		}
 		return $url;
 	}
 
 	/**
-	 * Append localized `<url>` blocks into Rank Math XML sitemaps ONLY for languages passing the 95% Indexation Gate (Q7).
+	 * Append localized `<url>` blocks into Rank Math XML sitemaps ONLY for verified indexable posts/pages/CPTs passing the 95% Indexation Gate (Q7).
 	 *
 	 * @param string              $output Rendered `<url>...</url>` XML string.
 	 * @param array<string,mixed> $url    Entry array.
@@ -244,6 +268,11 @@ final class SeoHead {
 			return $output;
 		}
 
+		// Never emit multilingual URLs for taxonomy/term/author/non-post sitemap entries.
+		if ( isset( $url['_evot_type'] ) && 'post' !== $url['_evot_type'] ) {
+			return $output;
+		}
+
 		$exRaw  = (string) Options::get( 'sitemap_exclude_cpts', 'ps_item' );
 		$exCpts = preg_split( '/[\s,]+/', strtolower( $exRaw ), -1, PREG_SPLIT_NO_EMPTY );
 		$pt     = isset( $url['_evot_pt'] ) ? strtolower( (string) $url['_evot_pt'] ) : '';
@@ -251,8 +280,30 @@ final class SeoHead {
 			return $output;
 		}
 
-		$loc     = (string) $url['loc'];
-		$postId  = isset( $url['_evot_id'] ) ? (int) $url['_evot_id'] : (int) url_to_postid( $loc );
+		$loc = (string) $url['loc'];
+		if ( isset( $url['_evot_id'] ) ) {
+			$postId = (int) $url['_evot_id'];
+		} else {
+			$isHomeLoc = rtrim( $loc, '/' ) === rtrim( (string) home_url( '/' ), '/' );
+			if ( $isHomeLoc ) {
+				$frontId = (int) get_option( 'page_on_front' );
+				$postId  = $frontId > 0 ? $frontId : 0;
+			} else {
+				$postId = (int) url_to_postid( $loc );
+				if ( $postId <= 0 ) {
+					// Unknown / archive / taxonomy URL without a concrete post ID: never inherit postId=0 coverage.
+					return $output;
+				}
+			}
+		}
+
+		if ( $postId > 0 && function_exists( 'get_post_meta' ) ) {
+			$rmRobots = get_post_meta( $postId, 'rank_math_robots', true );
+			if ( is_array( $rmRobots ) && in_array( 'noindex', $rmRobots, true ) ) {
+				return $output;
+			}
+		}
+
 		$lastmod = ! empty( $url['mod'] ) ? "\t\t<lastmod>" . esc_html( (string) $url['mod'] ) . "</lastmod>\n" : '';
 		$extra   = '';
 

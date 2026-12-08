@@ -459,8 +459,13 @@ final class DomExtractor {
 			}
 
 			$escaped = esc_html( $piece );
-			if ( $isRtl && false !== strpos( $escaped, '+' ) ) {
-				$escaped = (string) preg_replace( '/(\+\d[\d\s\-()]{6,20}\d)/u', '<bdi dir="ltr">$1</bdi>', $escaped );
+			if ( $isRtl ) {
+				if ( false !== strpos( $escaped, '+' ) ) {
+					$escaped = (string) preg_replace( '/(\+\d[\d\s\-()]{6,20}\d)/u', '<bdi dir="ltr">$1</bdi>', $escaped );
+				}
+				if ( false !== strpos( $escaped, '→' ) ) {
+					$escaped = str_replace( '→', '←', $escaped );
+				}
 			}
 			$html .= $escaped;
 		}
@@ -530,11 +535,19 @@ final class DomExtractor {
 			}
 		}
 
-		// 4) Body scan: First extract Q11 compound inline-tag sentence blocks, masking their text from duplicate leaf extraction!
+		// 4) Body scan: First mask raw-text `<script>` / `<style>` blocks atomically so inline `<` (e.g. `for(i=0;i<n;i++)`)
+		//    or HTML strings inside JS can never confuse `COMPOUND_BLOCK_REGEX` or the lexical tag splitter.
 		$bodyHtml = $html;
 		if ( preg_match( '#<body\b[^>]*>([\s\S]*)</body>#i', $html, $bm ) ) {
 			$bodyHtml = $bm[1];
 		}
+		$bodyHtml = (string) preg_replace_callback(
+			'#<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?</\1\s*>#i',
+			static function ( array $m ): string {
+				return 0 === strpos( $m[0], '<!--' ) ? $m[0] : '';
+			},
+			$bodyHtml
+		);
 
 		$translateAlt = (bool) Options::get( 'seo_translate_alt', 1 );
 		$bodyForLeaf  = (string) preg_replace_callback(
@@ -564,7 +577,7 @@ final class DomExtractor {
 		);
 
 		// 5) Lexical scan for remaining leaf text nodes & attributes (`alt`, `placeholder`, `aria-label`, submit button `value`).
-		$tokens       = preg_split( '/(<[^>]+>)/s', $bodyForLeaf, -1, PREG_SPLIT_DELIM_CAPTURE );
+		$tokens       = preg_split( '/(<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|<!--[\s\S]*?-->|<[^>]+>)/is', $bodyForLeaf, -1, PREG_SPLIT_DELIM_CAPTURE );
 		$skipDepth    = 0;
 		$noTransStack = array();
 
@@ -574,6 +587,9 @@ final class DomExtractor {
 			}
 			if ( '<' === $tok[0] ) {
 				if ( 0 === strpos( $tok, '<!--' ) || 0 === strpos( $tok, '<!' ) ) {
+					continue;
+				}
+				if ( preg_match( '#^<(?:script|style)\b[\s\S]*</(?:script|style)\s*>$#i', $tok ) ) {
 					continue;
 				}
 				if ( preg_match( '#^</\s*([a-zA-Z0-9:-]+)#', $tok, $cm ) ) {
@@ -601,6 +617,14 @@ final class DomExtractor {
 					$isNoTrans = self::hasNoTranslateAttr( $attrs );
 					if ( ! $selfClosing ) {
 						if ( isset( self::$skipTags[ $tName ] ) ) {
+							// Keep `<textarea>` inner value untouched, while still extracting its opening-tag `placeholder` / `aria-label`.
+							if ( 'textarea' === $tName && $translateAlt && ! $isNoTrans && empty( $noTransStack )
+								&& preg_match_all( '#\b(placeholder|aria-label)\s*=\s*(["\'])(.*?)\2#is', $attrs, $am, PREG_SET_ORDER )
+							) {
+								foreach ( $am as $attrMatch ) {
+									$add( $attrMatch[3], 'attr' );
+								}
+							}
 							++$skipDepth;
 							continue;
 						}
@@ -719,13 +743,35 @@ final class DomExtractor {
 			);
 		}
 
-		// 4) Split `<head>` and `<body>`.
-		$bodyPos = stripos( $html, '<body' );
-		if ( false === $bodyPos ) {
+		// 4) Split `<head>` and `<body>` (also supports standalone HTML fragments without `<body>` such as AJAX modals/cards).
+		if ( false === strpos( $html, '<' ) ) {
 			return $html;
 		}
-		$headPart = substr( $html, 0, $bodyPos );
-		$bodyPart = substr( $html, $bodyPos );
+		$bodyPos = stripos( $html, '<body' );
+		if ( false === $bodyPos ) {
+			$headPart = '';
+			$bodyPart = $html;
+		} else {
+			$headPart = substr( $html, 0, $bodyPos );
+			$bodyPart = substr( $html, $bodyPos );
+		}
+
+		// Protect raw-text `<script>` / `<style>` elements atomically before compound-block & lexical passes so inline `<`
+		// (e.g. `for(var i=0;i<n;i++)`) or HTML snippets in JS strings can never corrupt `$skipDepth` or mutate JS/CSS.
+		$rawNonce        = substr( md5( uniqid( 'evot_raw_', true ) ), 0, 8 );
+		$rawPlaceholders = array();
+		$bodyPart        = (string) preg_replace_callback(
+			'#<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?</\1\s*>#i',
+			static function ( array $m ) use ( &$rawPlaceholders, $rawNonce ): string {
+				if ( 0 === strpos( $m[0], '<!--' ) ) {
+					return $m[0];
+				}
+				$key                     = '<!--evot_raw_' . $rawNonce . '_' . count( $rawPlaceholders ) . '-->';
+				$rawPlaceholders[ $key ] = $m[0];
+				return $key;
+			},
+			$bodyPart
+		);
 
 		$home     = rtrim( (string) get_option( 'home' ), '/' );
 		$homeHost = strtolower( (string) parse_url( $home, PHP_URL_HOST ) );
@@ -758,7 +804,7 @@ final class DomExtractor {
 		}
 
 		// 4B) Second-pass: Lexical walker for leaf text nodes, attributes, internal links & Q13 media/PDF overrides.
-		$tokens       = preg_split( '/(<[^>]+>)/s', $bodyPart, -1, PREG_SPLIT_DELIM_CAPTURE );
+		$tokens       = preg_split( '/(<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|<!--[\s\S]*?-->|<[^>]+>)/is', $bodyPart, -1, PREG_SPLIT_DELIM_CAPTURE );
 		$skipDepth    = 0;
 		$inDoneBlock  = 0;
 		$noTransStack = array();
@@ -781,6 +827,10 @@ final class DomExtractor {
 			}
 			if ( '<' === $tok[0] ) {
 				if ( 0 === strpos( $tok, '<!--' ) || 0 === strpos( $tok, '<!' ) ) {
+					$outTokens[] = $tok;
+					continue;
+				}
+				if ( preg_match( '#^<(?:script|style)\b[\s\S]*</(?:script|style)\s*>$#i', $tok ) ) {
 					$outTokens[] = $tok;
 					continue;
 				}
@@ -829,6 +879,17 @@ final class DomExtractor {
 
 					if ( ! $selfClosing ) {
 						if ( isset( self::$skipTags[ $tName ] ) ) {
+							// Translate opening-tag `placeholder` / `aria-label` on `<textarea>` while keeping inner value untouched.
+							if ( 'textarea' === $tName && $translateAlt && ! $isNoTrans && empty( $noTransStack ) && ! empty( $map ) && false !== stripos( $attrs, '=' ) ) {
+								$attrs = (string) preg_replace_callback(
+									'#(\b(?:placeholder|aria-label)\s*=\s*)(["\'])(.*?)\2#is',
+									static function ( array $am ) use ( $lookup ): string {
+										$tr = $lookup( $am[3] );
+										return null !== $tr ? $am[1] . $am[2] . esc_attr( $tr ) . $am[2] : $am[0];
+									},
+									$attrs
+								);
+							}
 							++$skipDepth;
 							$outTokens[] = $openStart . $attrs . $openEnd;
 							continue;
@@ -896,18 +957,28 @@ final class DomExtractor {
 				$trail    = '';
 			}
 
-			if ( $isRtl && false !== strpos( $rendered, '+' ) ) {
-				$rendered = (string) preg_replace(
-					'/(\+\d[\d\s\-()]{6,20}\d)/u',
-					'<bdi dir="ltr">$1</bdi>',
-					$rendered
-				);
+			if ( $isRtl ) {
+				if ( false !== strpos( $rendered, '+' ) ) {
+					$rendered = (string) preg_replace(
+						'/(\+\d[\d\s\-()]{6,20}\d)/u',
+						'<bdi dir="ltr">$1</bdi>',
+						$rendered
+					);
+				}
+				if ( false !== strpos( $rendered, '→' ) || false !== stripos( $rendered, '&rarr;' ) || false !== stripos( $rendered, '&#8594;' ) || false !== stripos( $rendered, '&#x2192;' ) ) {
+					$rendered = str_ireplace( array( '→', '&rarr;', '&#8594;', '&#x2192;' ), '←', $rendered );
+				}
 			}
 
 			$outTokens[] = $lead . $rendered . $trail;
 		}
 
-		return $headPart . implode( '', $outTokens );
+		$renderedBody = implode( '', $outTokens );
+		if ( ! empty( $rawPlaceholders ) ) {
+			$renderedBody = strtr( $renderedBody, $rawPlaceholders );
+		}
+
+		return $headPart . $renderedBody;
 	}
 
 	/**

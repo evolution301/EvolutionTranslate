@@ -2,6 +2,15 @@
 
 All notable changes to **EvolutionTranslate** are documented in this file.
 
+## [1.0.2] - 2026-12-08
+
+### Fixed & Improved
+- **Raw-Text `<script>` / `<style>` & HTML Comment Isolation (`DomExtractor`)**: Single-pass tokenization now matches HTML comments (`<!--...-->`) and raw `<script>`/`<style>` blocks atomically before generic tag splitting, preventing `<` operators inside inline JavaScript (or commented-out `<script>` tags) from locking translation skip depth for the remainder of the page.
+- **`<textarea>` Attribute Localization (`DomExtractor`)**: Extracts and translates `placeholder` and `aria-label` on `<textarea>` opening tags while keeping textarea body text untouched.
+- **Strict 95% Gate for Untranslated Archives (`SeoHead`)**: Prevents non-singular archive views (category, tag, taxonomy, author, date, search, 404) from inheriting homepage/global `postId=0` indexability; enforces `noindex, follow`, omits `hreflang`, preserves associative keys in Rank Math robots filters (`max-snippet`, `max-image-preview`, etc.), and restricts Rank Math multilingual sitemap expansion to verified indexable posts/pages/CPTs.
+- **Complete Contact Form 7 Validation Localization (`FormBridge`)**: Expanded built-in native fallback dictionaries (`fr/es/ru/ar/pt/de/it`) across all standard CF7 validation and submission states (`invalid_required`, `invalid_email`, `invalid_tel`, `invalid_number`, `invalid_too_long`, `invalid_too_short`, `mail_sent_ng`, `spam`, etc.) powering both client-side SWV schema notices and server responses.
+- **Regression Coverage**: Expanded portable test suite from 34 to **118 assertions** covering raw-text scripts, HTML-commented scripts, `<textarea>` placeholders, archive gating, Rank Math robots associative key retention, and CF7 validation localization.
+
 ## [1.0.1] - 2026-12-07
 
 ### Fixed & Improved
