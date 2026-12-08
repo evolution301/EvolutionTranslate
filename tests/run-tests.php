@@ -459,6 +459,17 @@ evot_assert( false !== strpos( $footerOut, '@media (min-width:961px){.evot-mobil
 evot_assert( false !== strpos( $footerOut, 'function mountMobileHeader()' ), 'Header mode injects mobile burger auto-mount JS' );
 preg_match( '#<script[^>]*id="evot-switcher-js"[^>]*>(.*?)</script>#s', $footerOut, $jsM );
 evot_assert( ! empty( $jsM[1] ) && false === strpos( $jsM[1], '&&' ), 'Inline switcher JS contains zero bare && operators' );
+evot_assert( false !== strpos( $footerOut, '<style id="evot-switcher-css" data-ec-keep="1">' ), 'Inline switcher CSS carries data-ec-keep=1 for EvolutionCache preservation' );
+
+// 13. Regression: EvolutionCache CacheBridge synergy (zero trp_settings pollution on fresh sites + mirrors when present).
+require_once EVOT_DIR . 'includes/CacheBridge.php';
+unset( $GLOBALS['_evot_mock_options']['trp_settings'] );
+\EvolutionTranslate\CacheBridge::onSettingsUpdated();
+evot_assert( ! isset( $GLOBALS['_evot_mock_options']['trp_settings'] ), 'CacheBridge::syncLangPrefixes does not create orphan trp_settings on fresh sites' );
+
+$GLOBALS['_evot_mock_options']['trp_settings'] = array( 'url-slugs' => array( 'en' => 'en' ) );
+\EvolutionTranslate\CacheBridge::syncLangPrefixes();
+evot_assert( isset( $GLOBALS['_evot_mock_options']['trp_settings']['url-slugs']['es'] ), 'CacheBridge::syncLangPrefixes mirrors language slugs when legacy trp_settings already exists' );
 
 // Clean temporary test directory.
 $it = new RecursiveIteratorIterator(

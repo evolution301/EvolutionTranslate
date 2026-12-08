@@ -5,7 +5,7 @@
 [![Release](https://img.shields.io/github/v/release/evolution301/EvolutionTranslate?color=09090b)](https://github.com/evolution301/EvolutionTranslate/releases)
 [![WordPress](https://img.shields.io/badge/WordPress-5.8%2B-09090b)](https://wordpress.org/)
 [![PHP](https://img.shields.io/badge/PHP-7.4%2B-09090b)](https://www.php.net/)
-[![Tests](https://img.shields.io/badge/Assertions-135%20Passed-09090b)](#验证与开发)
+[![Tests](https://img.shields.io/badge/Assertions-138%20Passed-09090b)](#验证与开发)
 [![License](https://img.shields.io/badge/License-GPL--2.0--or--later-09090b)](./LICENSE)
 
 **核心一句话**：把传统多语言插件的“碎词机翻 + 大表慢查询 + 拖垮 Google 收录”彻底重写——**前台 `0` 次 SQL 查询、整句级母语语序重排、未满 `95%` 自动防收录保护、静态页一次精翻永久锁死、日更博客全自动翻译，并通过开放 REST API 原生支持任意 AI Agent（Antigravity 反重力 / Claude Code (CC) / Codex / ZCode / DSH / Cursor 等）一键零 API 费远程接管。**
@@ -165,9 +165,26 @@ wp evolutiontranslate rotate_key   # 一键轮换 REST API 接管密钥
 
 ---
 
+## 五、Evolution Suite 官方黄金搭档（双 100 加速 + 一键建站）
+
+`EvolutionTranslate` 属于 **Evolution Suite（Evolution301）** 独立站基础设施套件，与同门兄弟插件在代码内核层原生打通，**推荐三件套组合使用，开箱即满血**：
+
+### 1. 同门缓存兄弟：👉 **[evolution301/EvolutionCache（点击前往）](https://github.com/evolution301/EvolutionCache)**
+**专为现代 AI 建站 WordPress 打造的轻量级整页缓存与 PageSpeed 双 100 加速引擎** —— 与 `EvolutionTranslate` 共享同一套 `Evolution Suite VI 2.0` 后台视觉，并在底层做了 **5 项原生内核级协同**：
+- **语种目录零配置原生共享**：`EvolutionCache` `Dropin` 原生优先读取 `evolution_translate_settings`，在后台增删语种保存瞬间自动刷新 `config.json`（零 TranslatePress 依赖）；
+- **零 SQL 精准按页刷新**：翻译定稿或改完译文时，`CacheBridge` 直调 `EvolutionCache` 的 `PurgeIndex::purgeUrls()`（SHA-256 反向索引），只精准清该页的桌面+手机+对应语种缓存，绝不误伤整站；
+- **多语种全自动断点预热**：`EvolutionCache` 预热器自动发现并预热全部外语目录页（`/es/`、`/ar/`、`/ru/` 等），配合 Brotli L9 / Gzip L9 零拷贝直出，外语页同样稳定双 98–100 分；
+- **首屏切换器零误伤保护**：前后台切换器的内联 JS 与 CSS 均原生挂载 `data-ec-keep="1"` 与 `.evot-switcher` 豁免白名单，JS 延迟与 Critical CSS 绝不打断手机端 Header 挂载与下拉交互；
+- **全系 AI Agent 联合运维**：两兄弟均内置受独立密钥保护的 REST 接口，一套 AI 助手（反重力 / CC / Codex / ZCode / DSH / Cursor）即可同时接管全站「语义精翻 + 缓存调优」。
+
+### 2. 一键 VPS 建站与迁站搭档：👉 **[evolution301/wp-vps-migration-kit（点击前往）](https://github.com/evolution301/wp-vps-migration-kit)**
+- 一句指令自动编排 **VPS + 1Panel + Docker（WordPress + MariaDB + Redis + PHP OPcache/JIT）+ Cloudflare**，内置容器端口直连 WP-Cron 与 S2S 无损迁站，为 `EvolutionCache + EvolutionTranslate` 提供 24 小时稳跑底层环境。
+
+---
+
 ## 验证与开发
 
-本插件自带零外部依赖的回归测试套件（`v1.0.3` 共 **135 项断言**）：
+本插件自带零外部依赖的回归测试套件（`v1.0.4` 共 **138 项断言**）：
 
 ```bash
 php -l evolution-translate.php

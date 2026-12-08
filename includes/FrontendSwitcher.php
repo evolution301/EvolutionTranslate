@@ -328,7 +328,7 @@ final class FrontendSwitcher {
 
 		$desktopMin = $mobileBp + 1;
 
-		echo '<style id="evot-switcher-css">'
+		echo '<style id="evot-switcher-css" data-ec-keep="1">'
 			. '.evot-switcher,.evot-switcher *{box-sizing:border-box}'
 			. '.evot-flag{display:inline-block;width:20px;height:14px;vertical-align:middle;flex-shrink:0}'
 			. '.evot-sw-dd{position:relative;display:inline-block;text-align:left;font-family:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif;z-index:999}'

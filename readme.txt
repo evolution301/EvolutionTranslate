@@ -4,7 +4,7 @@ Tags: translation, multilingual, seo, hreflang, ai-localization
 Requires at least: 5.8
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 1.0.3
+Stable tag: 1.0.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -15,6 +15,9 @@ AI-native whole-page semantic localization engine with O(1) compiled PHP snapsho
 EvolutionTranslate replaces bloated legacy translation plugins with an O(1) zero-SQL compiled snapshot architecture, whole-sentence inline-tag reordering, a 95% Readiness Indexation Gate, Contact Form 7 inquiry language attribution, and native EvolutionCache synergy.
 
 == Changelog ==
+
+= 1.0.4 =
+* Deepened EvolutionCache (`v2.3+`) sibling synergy: added `data-ec-keep="1"` to inline `#evot-switcher-css` (preventing Critical CSS clipping of mobile header/dock switchers), hooked `update_option_evolution_translate_settings` so WP Admin language changes instantly sync into EvolutionCache `config.json`, and stopped creating orphan `trp_settings` on fresh installs (138 regression assertions).
 
 = 1.0.3 =
 * Added dedicated mobile language switcher placement decoupled from desktop (`header` auto-mounted left of burger with graceful fallback, `bottom-left` & `bottom-right` mobile-only floating dock with upward dropdown and safe-area support, configurable breakpoint & bottom offset, plus live 390px phone preview in Tab 3; 135 regression assertions).

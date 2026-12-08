@@ -13,6 +13,23 @@ defined( 'ABSPATH' ) || exit;
 final class CacheBridge {
 
 	/**
+	 * Register WordPress option hooks so saving language changes in WP Admin (`options.php`)
+	 * immediately syncs active language prefixes into EvolutionCache (`config.json`).
+	 */
+	public static function boot(): void {
+		add_action( 'update_option_' . Options::OPT, array( __CLASS__, 'onSettingsUpdated' ), 10, 0 );
+		add_action( 'add_option_' . Options::OPT, array( __CLASS__, 'onSettingsUpdated' ), 10, 0 );
+	}
+
+	/**
+	 * Triggered after settings persist; resets Options static cache and syncs EvolutionCache prefixes.
+	 */
+	public static function onSettingsUpdated(): void {
+		Options::flushRuntimeCache();
+		self::syncLangPrefixes();
+	}
+
+	/**
 	 * Whether EvolutionCache / FeatherCache is active on this WordPress install.
 	 */
 	public static function hasEvolutionCache(): bool {
@@ -103,24 +120,24 @@ final class CacheBridge {
 
 	/**
 	 * Sync active EvolutionTranslate language directory slugs into EvolutionCache (`FeatherCache`)
-	 * `config.json` (via `trp_settings` `url-slugs` compatibility map + `Dropin::writeConfig()`)
-	 * so EvolutionCache continues recognizing `/<lang>/` prefixes after TranslatePress is removed!
+	 * `config.json`. EvolutionCache v2.3+ reads `evolution_translate_settings` natively via
+	 * `Dropin::detectLangPrefixes()`; legacy `trp_settings` is only mirrored if already present
+	 * so fresh sites without TranslatePress stay free of orphan options.
 	 */
 	public static function syncLangPrefixes(): void {
 		$src     = Router::sourceLang();
 		$targets = Options::targetLangs();
-		$slugs   = array( $src => $src );
-		foreach ( $targets as $lc ) {
-			$slugs[ $lc ] = $lc;
+		$trp     = get_option( 'trp_settings', null );
+		if ( is_array( $trp ) ) {
+			$slugs = array( $src => $src );
+			foreach ( $targets as $lc ) {
+				$slugs[ $lc ] = $lc;
+			}
+			$trp['default-language']                     = $src;
+			$trp['add-subdirectory-to-default-language'] = 'no';
+			$trp['url-slugs']                            = $slugs;
+			update_option( 'trp_settings', $trp, false );
 		}
-		$trp = get_option( 'trp_settings', array() );
-		if ( ! is_array( $trp ) ) {
-			$trp = array();
-		}
-		$trp['default-language']                     = $src;
-		$trp['add-subdirectory-to-default-language'] = 'no';
-		$trp['url-slugs']                            = $slugs;
-		update_option( 'trp_settings', $trp, false );
 
 		if ( class_exists( '\\FeatherCache\\Dropin' ) && method_exists( '\\FeatherCache\\Dropin', 'writeConfig' ) ) {
 			try {

@@ -2,6 +2,15 @@
 
 All notable changes to **EvolutionTranslate** are documented in this file.
 
+## [1.0.4] - 2026-12-08
+
+### Fixed & Improved
+- **EvolutionCache (`v2.3+`) Sibling Synergy Hardening (`FrontendSwitcher`, `CacheBridge`, `Plugin`)**:
+  - Added `data-ec-keep="1"` to inline `<style id="evot-switcher-css">` (matching `#evot-switcher-js`) so aggressive Critical CSS / style deferral never clips mobile header or bottom-left switcher styling.
+  - Wired `CacheBridge::boot()` onto `update_option_evolution_translate_settings` and `add_option_evolution_translate_settings` so changing target languages in WP Admin Tab 3 immediately flushes runtime cache and refreshes EvolutionCache `config.json` (`Dropin::writeConfig()`).
+  - Updated `CacheBridge::syncLangPrefixes()` to mirror `trp_settings` only when that legacy option already exists (clean WordPress sites running EvolutionTranslate + EvolutionCache v2.3+ stay free of orphan TranslatePress options).
+- **Regression Coverage**: Expanded portable test suite from 135 to **138 assertions**.
+
 ## [1.0.3] - 2026-12-08
 
 ### Added
