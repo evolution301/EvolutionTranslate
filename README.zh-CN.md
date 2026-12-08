@@ -1,24 +1,173 @@
-# EvolutionTranslate（中文说明）
+# EvolutionTranslate
 
-**专为品牌独立站与 Google 多语高收录打造的 AI 原生整页语义多语言插件** —— 与同门插件 **`EvolutionCache`** 共享 `Evolution Suite VI 2.0`（徕卡银盐 × 纯曜石无色系）设计标准。
+> **专为外贸独立站、品牌出海与 Google 多语高收录打造的 WordPress AI 原生整页语义多语言插件**
+
+[![Release](https://img.shields.io/github/v/release/evolution301/EvolutionTranslate?color=09090b)](https://github.com/evolution301/EvolutionTranslate/releases)
+[![WordPress](https://img.shields.io/badge/WordPress-5.8%2B-09090b)](https://wordpress.org/)
+[![PHP](https://img.shields.io/badge/PHP-7.4%2B-09090b)](https://www.php.net/)
+[![Tests](https://img.shields.io/badge/Assertions-118%20Passed-09090b)](#验证与开发)
+[![License](https://img.shields.io/badge/License-GPL--2.0--or--later-09090b)](./LICENSE)
+
+**核心一句话**：把传统多语言插件的“碎词机翻 + 大表慢查询 + 拖垮 Google 收录”彻底重写——**前台 `0` 次 SQL 查询、整句级母语语序重排、未满 `95%` 自动防收录保护、静态页一次精翻永久锁死、日更博客全自动翻译，且支持反重力 AI（Antigravity）/ Claude Code 一键零 API 费远程接管。**
 
 ---
 
-## 核心解决的三大痛点
+## 为什么我们比市面上的多语言插件更好？
 
-1. **终结「碎词机翻垃圾 → Google 抓了不收录」**：
-   - **块级 `<b1>` / `<a1>` 语序重排协议**：整句提取含加粗与内链的复合长句，允许俄语、阿语、西语按母语自然语序自由调换短语顺序，安全白名单零 XSS 还原；
-   - **Track A 母语买手搜索词重构（Transcreation）**：独立重写外语 `Title`（`<=65` 字符）、`Meta Description`（`<=158` 字符）与 `FAQPage` JSON-LD；
-   - **95% 完稿收录门禁**：某语种翻译覆盖率未满 `95%` 前自动输出 `noindex, follow` 并从 `hreflang` 与 Sitemap 中隐藏，达标瞬间自动放行收录。
-2. **终结「700MB 字典大表慢查询拖垮服务器」**：
-   - 摒弃全文索引大表，采用编译态 `O(1)` PHP 数组快照直读，**前台请求 `0` 次 SQL 查询**，并与 `EvolutionCache` 自动握手刷新缓存。
-3. **兼顾「静态页一劳永逸 + 每日新文章全自动」**：
-   - **静态页 SHA-1 永久锁定**：首页、产品页、工厂页由反重力 AI 一次性翻透锁死，原文不改永不重翻；
-   - **日更博客异步队列**：新文章点击发布自动入队，支持 DeepSeek V3 / Gemini 2.5 Flash / OpenAI / Claude 自动语义翻译，或随时复制后台指令由反重力 AI 零 API 费接管；
-   - **全链路询盘语种打标**：前端自带 5 套高定切换器（默认 `0px` 白底矢量国旗+大写简称下拉，原生兼容 `[language-switcher]` 零代码平替 TRP），并在 CF7 销售询盘邮件末尾自动追加访客语种与来源外语 URL。
+市面上常见的 WordPress 多语言方案（TranslatePress、WPML、Polylang、Weglot、GTranslate）几乎都诞生于“前 AI 时代”，在外贸独立站与 Google SEO 实战中普遍存在 **5 个致命硬伤**。`EvolutionTranslate` 是从底层架构直接针对这些痛点重写的：
 
-## 安装与自动升级
+| 对比维度 | **EvolutionTranslate（本插件）** | TranslatePress | WPML | Weglot / GTranslate |
+|---|---|---|---|---|
+| **前台数据库开销** | **`0` 次 SQL 查询**（`O(1)` 编译态 PHP 快照直驻 OPcache） | 动辄 `500MB–1GB` `FULLTEXT` 字典大表，高并发慢查询拖垮服务器 | 多表复杂 JOIN + 拷贝整站多份文章记录，后台与前端均变慢 | 依赖外部代理/CDN 转发，存在延迟与第三方单点风险 |
+| **翻译质量与语序** | **整句 `<b1>`/`<a1>` 块级重排**，带加粗/内链长句可按母语自然倒装，零 XSS 白名单还原 | 按 DOM 碎节点切词，加粗/链接前后割裂，阿语/俄语/西语语序生硬 | 靠人工逐页建副本或普通机翻接口，维护成本极高 | 普通机翻为主，难以做行业人设与买手词本地化 |
+| **Google 多语收录保护** | **独创 `95%` 完稿收录门禁**：未达标页面与未译归档页自动 `noindex` 且移出 `hreflang`/Sitemap，达标自动放行 | 无完稿门禁，半成品机翻页直接喂给 Google，极易触发 **「已抓取-当前未编入索引」** | 需人工逐页管控索引状态，极易漏配 | 开通即全站暴露机翻页，易稀释全站抓取配额 |
+| **多语 SEO（Title/Meta/FAQ）** | **Track A 母语买手词重写**（严格控字 `Title ≤ 65` / `Meta ≤ 158` + JSON-LD + 原生联动 Rank Math Sitemap） | 仅字面直译标题，且机翻 URL Slug 极易引发大面积 404/重定向 | 配置项极度繁琐，学习成本高 | 很难深度定制本地采购商搜索词 |
+| **长期费用与扩展性** | **开源免费（GPL-2.0）**；静态页 SHA-1 永久锁零重翻费；支持**反重力 AI 零 API 费接管**或直连 DeepSeek/Gemini/OpenAI/Claude | Pro 年费 + 昂贵翻译额度 | 每年续费，多站点授权贵 | 按字数与月访问量阶梯收年费，流量一大账单飙升 |
+| **外贸询盘转化闭环** | **原生内置 CF7 7 国校验本地化 + 自动在询盘邮件附带访客语种与来源外语 URL + 按页媒体/PDF 替换** | 需额外插件或手写代码折腾 | 表单联动配置复杂 | 难以无缝打通本地 CF7 与 CRM 归因 |
+| **整页缓存兼容性** | 与 **`EvolutionCache`** 原生握手：精准隔离 `/es/`、`/ar/` 缓存 Key + 15ms 本机回环抽取 | 经常与整页缓存串语种或预热卡死 | 缓存预热体积翻倍，配置复杂 | 不适用本地页缓存体系 |
 
-1. 在 GitHub Releases 下载最新 `evolution-translate.zip`；
-2. WordPress 后台 → **插件 → 安装插件 → 上传插件** 并启用；
-3. 后续发布新版本时，WordPress 后台将自动收到 GitHub 官方 Release 升级推送，无需任何授权激活码。
+---
+
+## 核心技术亮点（全部来自真实源码）
+
+1. **`O(1)` 编译态快照引擎，前台零 SQL 查询**
+   - 译文存放在轻量索引表（`wp_evot_segments`、`wp_evot_queue`、`wp_evot_media_map`），并按页编译为原生 PHP 数组快照（`wp-content/cache/evolution-translate/{lang}/bundle-{id}.php`），直接由 PHP OPcache 内存读取——**访客打开外语页时 `0` 次数据库查询**，数据库体积相比传统字典表缩小 `95%+`。
+2. **块级 `<b1>` / `<a1>` 整句语序重排 + 现代 HTML5 安全隔离**
+   - 传统插件遇到 `We ship <strong>30–45 days</strong> from <a href="/factory/">Foshan</a>.` 会切成 3 段孤立词组导致语法崩坏；本插件用编号占位符整句送给 AI（`We ship <b1>30–45 days</b1> from <a1>Foshan</a1>.`），让阿语、俄语、西语、法语按母语语序自然重排，再经严格白名单零 XSS 还原。
+   - 单遍词法扫描严格隔离 `<script>`、`<style>` 与 `<!-- HTML 注释 -->`，原生保留 `popover`、`focusgroup`、`hidden="until-found"` 等现代属性，同时自动本地化 `<textarea>` 的 `placeholder` 与 `aria-label`。
+3. **独创「95% 完稿收录门禁」保护 Google 权重**
+   - 任何单页某语种覆盖率未满 **`95%`**（阈值可调）时，自动输出 `noindex, follow`，并将其从 `hreflang` 集群与 XML Sitemap 中隐藏；翻译达标瞬间自动解锁 `index, follow` 并写入 `hreflang` 与 Rank Math 多语 Sitemap。
+   - 未翻译的归档页（分类、标签、作者、日期、搜索、404）严格兜底 `noindex, follow`，杜绝空壳页拖垮全站质量分。
+4. **静态页永久锁死 + 日更文章全自动**
+   - **静态页 SHA-1 永久锁定**：首页、产品页、工厂页精翻锁死（`status=2`），原文不变永远不重复花钱重翻；
+   - **日更文章异步队列**：发布新博客自动入队，后台静默按设定好的品牌人设与术语锁完成语义翻译，支持 **DeepSeek V3 / Google Gemini 2.5 Flash / OpenAI GPT-4o / Anthropic Claude** 或自定义 OpenAI 兼容接口（Qwen / Moonshot / OpenRouter / vLLM）。
+5. **反重力 AI（Antigravity）& Claude Code 原生一键接管**
+   - 内置 `14` 个受高熵密钥（`X-EvolutionTranslate-Key`）保护的 REST 接口（`/wp-json/evolutiontranslate/v1/*`）。在后台直接复制一条接管指令发给你的 AI Agent，即可由 AI 自动完成整站体检 → 设定人设 → 分批整页语义精翻 → 锁死 `status=2` → 放行 `95%` 收录门禁 → 刷新缓存全流程，**完全免额外翻译 API 费用**。
+6. **外贸独立站全链路转化细节拉满**
+   - **20 种内置语种**（含 `ar / he / fa` 阿拉伯语、希伯来语、波斯语 RTL 从右到左自动切换 `<html lang dir="rtl">`）；
+   - **5 套高定前端语言切换器**（默认 `V1` `0px` 尖锐直角矢量国旗 + 大写语种码下拉，零外链依赖）；
+   - **CF7 表单全链路本地化与归因**：内置法/西/俄/阿/葡/德/意 7 国表单校验提示词库，自动注入 `window.EVOT_LANG`，并在发往业务员的询盘邮件末尾自动标注 `Visitor Language` 与来源外语页面 URL；
+   - **干净英文 URL + TranslatePress 无痛平替**：保持 `/es/about/`、`/ar/about/` 干净目录路径（不把 URL 机翻成乱码引发 404），支持一键仅回收旧 TranslatePress 里 `status=2` 的人工精品译文（自动丢弃 `status=1` 机翻垃圾），并原生兼容 `[language-switcher]` 短代码。
+
+---
+
+## 一、如何安装（30 秒上线）
+
+### 方式 A：推荐直接上传 Release 安装包（支持后续后台一键自动更新）
+1. 前往本仓库 [Releases 页面](https://github.com/evolution301/EvolutionTranslate/releases/latest) 下载最新版 **`evolution-translate.zip`**；
+2. 登录 WordPress 后台 → **插件 → 安装插件 → 上传插件**，选择 ZIP 上传并点击**启用**；
+3. 启用后插件会自动：
+   - 创建轻量级索引表与 `wp-content/cache/evolution-translate/` 快照目录；
+   - 生成专属高熵接口密钥（`X-EvolutionTranslate-Key`）；
+   - 刷新伪静态规则并自动同步语种前缀给 `EvolutionCache`（如已安装）。
+4. 后续发布新版本时，WordPress 后台「插件」页会自动收到 GitHub 官方 Release 更新提示，**一键升级、零授权码限制**。
+
+> **环境要求**：WordPress `5.8+`、PHP `7.4+`（推荐 PHP `8.2+` 并开启 OPcache）、MySQL `5.7+` / MariaDB `10.3+`。
+
+---
+
+## 二、如何设置（5 分钟完成全站配置）
+
+启用后，在 WordPress 左侧菜单点击 **EvolutionTranslate**，按后台顶部的 **5 个核心面板**依次配置即可：
+
+### 第 1 步：语种与前端切换器（Tab 3：`语种与前端切换器`）
+1. **选择源语言**（默认 `en` 英语）与**勾选目标语种**（支持 20 种主流外贸语种：`en, fr, es, ru, ar, pt, de, it, nl, pl, tr, ja, ko, zh, vi, th, id, he, fa, sv`）；
+2. **挑选前端切换器样式**：内置 `v1`–`v5` 共 5 套样式（推荐默认 `v1`：`0px` 矢量国旗 + 大写语种码下拉，适配高端独立站审美）；
+3. **挂载到导航栏或任意位置**（三选一）：
+   - 开启后台「自动追加到主导航菜单」开关；
+   - 在主题模板 / 页眉插入短代码：
+     ```text
+     [evolution_lang_switcher preset="v1" radius="0" flags="1" label="code"]
+     ```
+     *(若从 TranslatePress 迁移过来，原有 `[language-switcher]` 短代码自动生效，无需逐页修改！)*
+   - 或在主题 PHP 中直接调用模板标签：
+     ```php
+     <?php if ( function_exists( 'evolution_translate_switcher' ) ) { evolution_translate_switcher(); } ?>
+     ```
+
+### 第 2 步：设定品牌人设、术语锁与 SEO（Tab 4：`品牌语义、术语锁与 SEO`）
+这是拉开“母语买手质感”和“廉价机翻”差距的最关键一步：
+1. **填写 `品牌行业人设 (Brand Context)`**：用 2–4 句话告诉 AI 你是谁、卖给谁、专业调性是什么（例如：*“佛山源头软体家具 OEM/ODM 工厂，面向欧美与中东酒店工程与家具批发商，保持建筑级克制专业语气，禁止夸张电商口水话”*）；
+2. **填写 `术语与禁译词锁 (Protected Terms)`**：把品牌名、产品型号 SKU（如 `NV-550`、`G2059`）、标准代号（`ISO 9001:2015`、`BS 5852`、`40HQ`、`MOQ`）填入，确保任何语种下 100% 原样保留；
+3. **确认 `95% 完稿收录门禁`**：建议保持默认 **`95%`**（全站翻译就绪前自动保护 Google 收录不被半成品污染）。
+
+### 第 3 步：选择翻译引擎 / 迁移旧站（Tab 5：`反重力 AI 接管 & 自动队列`）
+你可以按团队习惯自由选择以下 **两种模式（可同时配合使用）**：
+
+- **模式 1：反重力 AI / Claude Code 一键接管（强烈推荐用于核心页面，零额外 API 费）**
+  - 在 Tab 5 页面直接点击 **「复制一键接管指令」**（内含站点地址与 `X-EvolutionTranslate-Key`），粘贴发给 Antigravity 或 Claude Code 即可全自动完成整站语义精翻、双轨 SEO 重写与 `95%` 门禁解锁。
+- **模式 2：内置大模型异步自动队列（推荐用于每日新发博客自动翻译）**
+  - 选择预设引擎：**DeepSeek V3**（性价比极高，默认 `deepseek-chat`）、**Google Gemini**（`gemini-2.5-flash`）、**OpenAI**（`gpt-4o`）、**Anthropic Claude**（`claude-3-5-sonnet-latest`）或任意 OpenAI 兼容接口；
+  - 填入 API Key → 点击 **「测试连通性」** → 开启**「新文章发布自动入队」**。以后只要点发布文章，后台 Cron 会自动异步翻译并刷新缓存，完全免人工干预。
+- **（可选）从 TranslatePress 老站迁移**：
+  - 在 Tab 5 迁移区先扫描旧表，默认选择 **`仅导入人工已审词条（status=2）`**，一键回收历史人工精华、彻底抛弃旧机翻垃圾，然后停用 TranslatePress 即可无缝切流。
+
+---
+
+## 三、日常如何使用？
+
+### 1. 看懂「概览与 95% 收录大盘」（Tab 1）
+- 顶部 Bento 仪表盘实时展示：**各语种已锁词条数、平均覆盖率、已放行 Google 收录页数（`index`）、受门禁保护页数（`noindex`）、编译态快照数与异步队列进度**；
+- 任何页面一旦绿灯过 `95%`，即可在浏览器打开 `/es/页面/`、`/ar/页面/` 查验 `<html lang dir>`、`hreflang` 与渲染效果。
+
+### 2. 用「按页三栏双语校对台」精修重点页面与图片（Tab 2）
+- 左侧选页面与语种，中间看英文原文，右侧直接改译文并自动升为 **`status=2` 永久锁死**（后续自动队列绝不覆盖人工定稿）；
+- **按页媒体/PDF 覆盖**：如果俄语站或阿语站需要换不同语言的规格书 PDF、带文字 Banner 图，可直接在校对台为该语种单独指定替换媒体 URL。
+
+### 3. 配合 AI Agent 远程接管（REST API 全景）
+所有接口统一挂在 `/wp-json/evolutiontranslate/v1/`，通过请求头 `X-EvolutionTranslate-Key: <你的密钥>` 鉴权：
+
+| 接口 | 方法 | 作用 |
+|---|---|---|
+| `/status` | `GET` | 读取全站语种、95% 门禁覆盖率、快照数与队列状态 |
+| `/settings` | `GET` / `POST` | 读写品牌行业人设、禁译词锁与门禁阈值 |
+| `/pages` | `GET` | 列出各页面在指定语种下的覆盖率与索引放行状态 |
+| `/batches` | `GET` | 按页拉取整页语义包（含 Track A SEO + Track B `<b1>/<a1>` 块级正文） |
+| `/push` | `POST` | 批量推回译文（传 `status: 2` 永久锁死），自动重编快照并刷新缓存 |
+| `/media` | `GET` / `POST` | 管理某语种的独立图片/PDF 替换映射 |
+| `/queue` · `/queue/enqueue` · `/queue/run` | `GET` / `POST` | 查看、入队或立即执行异步翻译队列 |
+| `/snapshots/compile` | `POST` | 手动全量重编 `O(1)` PHP 快照 |
+| `/import-trp` | `GET` / `POST` | 检测并按 `human_only` 模式纯净回收 TranslatePress 旧译文 |
+| `/rollback` | `POST` | 一键回滚误操作 |
+| `/test-llm` | `POST` | 实测大模型 API 连通性 |
+
+### 4. 运维自动化（WP-CLI 命令）
+适合服务器脚本与 CI 巡检：
+
+```bash
+wp evolutiontranslate status       # 查看各语种覆盖率、95% 门禁与队列状态
+wp evolutiontranslate scan         # 扫描已发布页面/文章并更新覆盖率基线
+wp evolutiontranslate compile      # 重编全部 O(1) PHP 静态快照并清缓存
+wp evolutiontranslate queue        # 推进/检查后台异步翻译队列
+wp evolutiontranslate import_trp   # CLI 模式导入 TranslatePress status=2 译文
+wp evolutiontranslate rotate_key   # 一键轮换 REST API 接管密钥
+```
+
+---
+
+## 四、常见问题（FAQ）
+
+1. **为什么刚装完打开 `/es/` 页面源码看到 `noindex, follow`？**
+   这是 `95% 完稿收录门禁` 正在保护你的网站，防止半成品英文混排页面被 Google 抓走拉低整站评分。当该页翻译覆盖率达到 `95%` 后会自动变为 `index, follow` 并进入 `hreflang` 与 Sitemap。
+2. **我已经装了 TranslatePress，切过来会丢 URL 权重或 404 吗？**
+   不会。本插件保持干净的目录式结构（`/es/original-slug/`、`/ar/original-slug/`），不篡改英文 slug，且默认兼容 `[language-switcher]` 短代码。建议先导入 `status=2` 人工译文 → 跑完核心页语义精翻 → 停用 TranslatePress → 刷新全站缓存。
+3. **会和 `EvolutionCache` 或 Cloudflare 冲突、导致中英文串页吗？**
+   不会。`v1.0.1+` 已实现路由前缀精确作用域隔离，并与 `EvolutionCache` 自动同步语种前缀配置，各语种整页缓存 Key 100% 独立，推回新译文时自动触发精准刷新。
+4. **卸载插件会删掉我的翻译数据吗？**
+   停用插件仅清理定时任务，**完整保留所有翻译表与配置**，方便升级与切换排查。
+
+---
+
+## 验证与开发
+
+本插件自带零外部依赖的回归测试套件（`v1.0.2` 共 **118 项断言**）：
+
+```bash
+php -l evolution-translate.php
+node --check includes/Assets/admin.js
+php tests/run-tests.php
+```
+
+## 开源协议
+
+本项目基于 [GPL-2.0-or-later](./LICENSE) 开源，属于 **Evolution Suite（Evolution301）** 独立站基础设施套件，与 `EvolutionCache` 共享统一的 `Evolution Suite VI 2.0` 设计规范。
