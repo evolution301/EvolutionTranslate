@@ -2,6 +2,14 @@
 
 All notable changes to **EvolutionTranslate** are documented in this file.
 
+## [1.0.8] - 2026-12-08
+
+### Added & Improved
+- **Mode B Autonomous Full-Site Coverage (`Admin`, `Options`, `QueueWorker`, `Rest`, `admin.js`)**:
+  - Added multi-select post-type checkboxes in Tab 5 (`post`, `page`, and all public custom post types such as `product` / `ps_item`) so autonomous Mode B listens to pages and product catalogs out of the box (defaults updated to `['post', 'page']`).
+  - Added one-click **「一键存量未满 95% 入队」** backfill button (`POST /queue/enqueue` with `untranslated_only: true` + `post_types`) that scans existing published content using O(1) `BundleStore::isIndexable()` checks, automatically skipping completed pages (`>= 95%`) to avoid duplicate API billing.
+- **Prompt Sanitization (`Glossary`)**: Replaced legacy example SKU/certification tokens in `Glossary::buildPromptRules()` with generic placeholders (`M205, B100, CT01, FSC-C000000`).
+
 ## [1.0.7] - 2026-12-08
 
 ### Improved
@@ -17,7 +25,7 @@ All notable changes to **EvolutionTranslate** are documented in this file.
 
 ### Added
 - **Zero-API Auto Brand Profiler — Automatic + Manual Compatible (`BrandProfiler`, `Admin`, `Rest`, `Cli`)**:
-  - Automatically reads site title/tagline, **Homepage**, **About / About Us**, and **Contact / Contact Us** (including embedded `Organization` / `LocalBusiness` JSON-LD, `<h1>` & lead prose, certifications like `ISO 9001:2015` / `FSC-C023485` / `BS 5852`, trade acronyms `OEM/ODM/MOQ/40HQ/FOB`, SKU codes, and contact emails) right from the local WordPress database in `< 50ms` with **zero external API cost**.
+  - Automatically reads site title/tagline, **Homepage**, **About / About Us**, and **Contact / Contact Us** (including embedded `Organization` / `LocalBusiness` JSON-LD, `<h1>` & lead prose, certifications like `ISO 9001:2015` / `FSC-C000000` / `BS 5852`, trade acronyms `OEM/ODM/MOQ/40HQ/FOB`, SKU codes, and contact emails) right from the local WordPress database in `< 50ms` with **zero external API cost**.
   - **First-Activation Auto-Seed**: On fresh installs (when `brand_context` is still the stock placeholder), safely seeds real site context and merges detected terms without touching customized settings.
   - **Admin Tab 4 One-Click Auto-Detect + Manual Fine-Tuning**: Adds **「从首页 / About / Contact 自动提取」** button (plus optional **「AI 深度润色」** when an LLM API key is configured) that populates the textareas and merges new terms non-destructively so users can review or manually edit before saving.
   - **REST API & WP-CLI**: Added `POST /wp-json/evolutiontranslate/v1/profile/detect` (`apply`, `merge_terms`, `use_llm`) and `wp evolutiontranslate detect_profile [--apply] [--llm]`.

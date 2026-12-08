@@ -108,7 +108,7 @@
   - 在 Tab 5 页面直接点击 **「一键复制 AI 接管指令」**（内含站点地址与 `X-EvolutionTranslate-Key`），粘贴发给你顺手的任意 AI 编程工具——**Cursor、Claude Code（CC）、Codex、Windsurf、ZCode、DSH、Antigravity** 等全系通用，即可全自动完成整站语义精翻、双轨 SEO 重写与 `95%` 门禁解锁。
 - **模式 2：内置大模型异步自动队列（推荐用于每日新发博客自动翻译）**
   - 选择主流服务商预设（**DeepSeek** / **Google Gemini** / **OpenAI** / **Anthropic Claude**）或接入任意 **OpenAI 兼容接口**；**模型名称（Model ID）完全开放手填**，按各家最新线上模型随时替换（如 `deepseek-flash` / `deepseek-chat`、最新 Gemini Flash、GPT、Claude 等），不被旧版本号写死；
-  - 填入 API Key → 点击 **「测试连通性」** → 开启**「新文章发布自动入队」**。以后只要点发布文章，后台 Cron 会自动异步翻译并刷新缓存，完全免人工干预。
+  - 填入 API Key → 点击 **「测试连通性」** → 勾选监听范围（**文章 `post` / 页面 `page` / 自定义产品 CPT**）并开启 **「发文自动入队」**；若是老站存量页面，直接点 **「一键存量未满 95% 入队」** 即可自动跳过已完稿页、零重复计费地把全站待译内容静默跑完并刷新缓存。
 - **（可选）从 TranslatePress 老站迁移**：
   - 在 Tab 5 迁移区先扫描旧表，默认选择 **`仅导入人工已审词条（status=2）`**，一键回收历史人工精华、彻底抛弃旧机翻垃圾，然后停用 TranslatePress 即可无缝切流。
 

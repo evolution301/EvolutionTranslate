@@ -638,19 +638,16 @@ final class Rest {
 		$postId = isset( $data['post_id'] ) ? (int) $data['post_id'] : 0;
 		$langs  = isset( $data['langs'] ) && is_array( $data['langs'] ) ? $data['langs'] : Options::targetLangs();
 		$added  = 0;
+		$types  = isset( $data['post_types'] ) && is_array( $data['post_types'] ) ? array_map( 'sanitize_key', $data['post_types'] ) : array();
+
+		if ( ! empty( $data['untranslated_only'] ) ) {
+			$res = QueueWorker::enqueueUntranslated( $types, $langs, true );
+			return new \WP_REST_Response( $res, 200 );
+		}
 
 		if ( ! empty( $data['all'] ) ) {
-			$ids = get_posts(
-				array(
-					'post_type'      => array( 'page', 'post' ),
-					'post_status'    => 'publish',
-					'posts_per_page' => 500,
-					'fields'         => 'ids',
-				)
-			);
-			foreach ( $ids as $id ) {
-				$added += QueueWorker::enqueuePost( (int) $id, $langs, 'manual_bulk' );
-			}
+			$res = QueueWorker::enqueueUntranslated( $types, $langs, false );
+			return new \WP_REST_Response( $res, 200 );
 		} elseif ( $postId > 0 ) {
 			$added = QueueWorker::enqueuePost( $postId, $langs, 'manual' );
 		}

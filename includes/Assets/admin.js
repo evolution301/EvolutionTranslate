@@ -614,6 +614,29 @@
       });
     }
 
+    var btnBackfill = document.getElementById('evotBtnEnqueueBackfill');
+    if (btnBackfill) {
+      btnBackfill.addEventListener('click', function () {
+        var checked = [];
+        document.querySelectorAll('#evotAutoTypesBox input[type="checkbox"]:checked').forEach(function (cb) {
+          if (cb.value) checked.push(cb.value);
+        });
+        if (!checked.length) {
+          toast('请先至少勾选一个内容类型（文章 / 页面 / 产品）！');
+          return;
+        }
+        btnBackfill.disabled = true;
+        toast('正在扫描未满 95% 的存量内容并送入待译队列...');
+        api('/queue/enqueue', 'POST', { untranslated_only: true, post_types: checked }).then(function (res) {
+          btnBackfill.disabled = false;
+          toast((res && res.message) ? res.message : '存量扫描入队完成');
+          if (res && res.ok && res.enqueued > 0) {
+            setTimeout(function () { window.location.reload(); }, 1200);
+          }
+        });
+      });
+    }
+
     function runBrandDetect(useLlm, btn) {
       if (btn) btn.disabled = true;
       var metaEl = document.getElementById('evotBrandDetectMeta');

@@ -74,9 +74,9 @@ final class Options {
 			// Legacy TRP migration hygiene (Q12).
 			'trp_import_mode'         => 'human_only', // human_only (status=2 only, rejects machine slop) | all (include status=1)
 
-			// Automatic daily post translation engine (LLM API).
+			// Automatic daily post / page / CPT translation engine (LLM API).
 			'auto_translate_posts'    => 1,
-			'auto_translate_types'    => array( 'post' ),
+			'auto_translate_types'    => array( 'post', 'page' ),
 			'llm_preset'              => 'deepseek', // deepseek | openai | gemini | anthropic | custom
 			'llm_base_url'            => 'https://api.deepseek.com/v1',
 			'llm_model'               => 'deepseek-flash',

@@ -528,6 +528,16 @@ evot_assert( 0 === strpos( $mergedTerms, 'CustomManualBrand' ), 'mergeProtectedT
 evot_assert( 1 === substr_count( strtolower( $mergedTerms ), 'iso 9001:2015' ), 'mergeProtectedTerms deduplicates case-insensitively' );
 evot_assert( false !== strpos( $mergedTerms, 'FSC-C099999' ), 'mergeProtectedTerms appends newly detected terms' );
 
+// Test 18: Mode B multi-type defaults/sanitization, QueueWorker backfill API, and generic Glossary prompt examples (v1.0.8).
+$v108Defs = \EvolutionTranslate\Options::defaults();
+evot_assert( in_array( 'post', $v108Defs['auto_translate_types'], true ) && in_array( 'page', $v108Defs['auto_translate_types'], true ), 'v1.0.8 default auto_translate_types includes post and page' );
+$v108San = \EvolutionTranslate\Options::sanitize( array( 'auto_translate_types' => array( 'post', 'page', 'product', 'Bad Type!' ) ) );
+evot_assert( array( 'post', 'page', 'product', 'badtype' ) === $v108San['auto_translate_types'], 'Options::sanitize cleans custom CPT slugs in auto_translate_types' );
+require_once EVOT_DIR . 'includes/QueueWorker.php';
+evot_assert( method_exists( '\\EvolutionTranslate\\QueueWorker', 'enqueueUntranslated' ), 'QueueWorker::enqueueUntranslated backfill helper exists' );
+$promptRulesCheck = \EvolutionTranslate\Glossary::buildPromptRules( 'es' );
+evot_assert( false === strpos( $promptRulesCheck, 'FSC-C023485' ) && false === strpos( $promptRulesCheck, 'G2059' ) && false === strpos( $promptRulesCheck, 'B2601' ), 'Glossary prompt rules contain zero client SKU/cert identifiers' );
+
 // Clean temporary test directory.
 $it = new RecursiveIteratorIterator(
 	new RecursiveDirectoryIterator( WP_CONTENT_DIR, RecursiveDirectoryIterator::SKIP_DOTS ),

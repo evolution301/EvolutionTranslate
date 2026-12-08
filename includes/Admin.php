@@ -850,9 +850,35 @@ final class Admin {
 										</div>
 									</div>
 
+									<?php
+									$publicTypes   = get_post_types( array( 'public' => true ), 'objects' );
+									$selectedTypes = (array) ( $opts['auto_translate_types'] ?? array( 'post', 'page' ) );
+									?>
+									<div class="evos-field evos-mt-10">
+										<label class="evos-lbl">自动监听与存量入队范围（发布 / 更新自动触发，支持文章、页面与产品 CPT）</label>
+										<div class="evos-preset-bar" id="evotAutoTypesBox" style="gap:10px;">
+											<?php
+											foreach ( $publicTypes as $ptSlug => $ptObj ) :
+												if ( 'attachment' === $ptSlug ) {
+													continue;
+												}
+												$ptLabel = ! empty( $ptObj->labels->singular_name ) ? (string) $ptObj->labels->singular_name : (string) $ptSlug;
+												?>
+												<label class="evos-chip" style="cursor:pointer;gap:6px;padding:6px 10px;">
+													<input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[auto_translate_types][]" value="<?php echo esc_attr( $ptSlug ); ?>" <?php checked( in_array( $ptSlug, $selectedTypes, true ) ); ?> />
+													<span><?php echo esc_html( $ptLabel ); ?></span>
+													<code style="font-size:11px;opacity:.65;"><?php echo esc_html( $ptSlug ); ?></code>
+												</label>
+											<?php endforeach; ?>
+										</div>
+									</div>
+
 									<div class="evos-btn-row evos-mt-14">
 										<button type="submit" class="evos-btn evos-btn--pri">保存自动翻译引擎配置</button>
 										<button type="button" class="evos-btn evos-btn--sec" id="evotBtnTestLlm">测试 API 连通性</button>
+										<button type="button" class="evos-btn evos-btn--sec" id="evotBtnEnqueueBackfill">一键存量未满 95% 入队</button>
+									</div>
+									<p class="evos-hint evos-mt-8" style="margin-bottom:0;">纯 API 模式下，勾好上方类型并点「一键存量未满 95% 入队」，即可自动跳过已完稿页面、将未翻完的存量页面/文章/产品送入异步队列，零重复计费。</p>
 									</div>
 								</form>
 							</div>

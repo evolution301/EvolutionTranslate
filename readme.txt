@@ -4,7 +4,7 @@ Tags: translation, multilingual, seo, hreflang, ai-localization
 Requires at least: 5.8
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 1.0.7
+Stable tag: 1.0.8
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -15,6 +15,9 @@ AI-native whole-page semantic localization engine with O(1) compiled PHP snapsho
 EvolutionTranslate replaces bloated legacy translation plugins with an O(1) zero-SQL compiled snapshot architecture, whole-sentence inline-tag reordering, a 95% Readiness Indexation Gate, Contact Form 7 inquiry language attribution, and native EvolutionCache synergy.
 
 == Changelog ==
+
+= 1.0.8 =
+* Added Mode B post-type checkboxes (posts, pages & custom product CPTs) and 1-click backfill enqueue for untranslated (<95%) content, plus sanitized Glossary prompt examples.
 
 = 1.0.7 =
 * Updated LLM provider presets and README documentation to remove outdated hardcoded model versions (now clean provider buttons for DeepSeek / Google Gemini / OpenAI / Anthropic Claude with open editable Model ID field supporting `deepseek-flash` and any latest model).

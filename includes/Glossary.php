@@ -80,7 +80,7 @@ final class Glossary {
 			$lines[] = '1. Keep SEO title <= 65 characters and meta_desc <= 158 characters.';
 		}
 		$lines[] = '2. TRACK B (Whole-Sentence Block & Inline Tag Reordering — role = block | body | alt | attr): Perform idiomatic page-context semantic localization. When an input contains numbered inline placeholders like `<b1>...</b1>`, `<a1>...</a1>`, `<em1>...</em1>`, or `<span1>...</span1>`, you MUST preserve every placeholder tag pair intact, and you MAY freely reorder them to produce 100% natural target-language sentence word order. Never invent new HTML tags.';
-		$lines[] = '3. Preserve ALL model/SKU codes (e.g. G2059, B2601, CT016, 40HQ, 20GP), percentages, certifications (ISO 9001, FSC-C023485, BS 5852, CAL 117), dimensions, emails, and phone numbers verbatim.';
+		$lines[] = '3. Preserve ALL model/SKU codes (e.g. M205, B100, CT01, 40HQ, 20GP), percentages, certifications (ISO 9001, FSC-C000000, BS 5852, CAL 117), dimensions, emails, and phone numbers verbatim.';
 
 		if ( $protected ) {
 			$lines[] = '4. Protected Brand/Entity Terms (keep verbatim): ' . implode( ', ', $protected ) . '.';

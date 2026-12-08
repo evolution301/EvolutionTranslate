@@ -159,6 +159,85 @@ final class QueueWorker {
 	}
 
 	/**
+	 * Enqueue all published posts/pages/CPTs whose coverage is still below the 95% gate (skips already complete pages).
+	 *
+	 * @param array<int,string> $types         Post types to scan (empty = configured auto_translate_types).
+	 * @param array<int,string> $langs         Target languages (empty = active target_langs).
+	 * @param bool              $onlyBelowGate Skip post+lang pairs that already pass BundleStore::isIndexable().
+	 * @return array<string,mixed>
+	 */
+	public static function enqueueUntranslated( array $types = array(), array $langs = array(), bool $onlyBelowGate = true ): array {
+		$rawTypes = ! empty( $types ) ? $types : (array) Options::get( 'auto_translate_types', array( 'post', 'page' ) );
+		$cleanPt  = array();
+		foreach ( $rawTypes as $pt ) {
+			$k = sanitize_key( (string) $pt );
+			if ( '' !== $k && 'attachment' !== $k && ! in_array( $k, $cleanPt, true ) ) {
+				$cleanPt[] = $k;
+			}
+		}
+		if ( empty( $cleanPt ) ) {
+			$cleanPt = array( 'post', 'page' );
+		}
+
+		$targetLangs = ! empty( $langs ) ? $langs : Options::targetLangs();
+		if ( empty( $targetLangs ) ) {
+			return array(
+				'ok'               => false,
+				'enqueued'         => 0,
+				'skipped_complete' => 0,
+				'posts_scanned'    => 0,
+				'message'          => '尚未启用任何目标语种，请先在「语种与前端切换器」勾选目标语言。',
+			);
+		}
+
+		$ids = get_posts(
+			array(
+				'post_type'      => $cleanPt,
+				'post_status'    => 'publish',
+				'posts_per_page' => 2000,
+				'fields'         => 'ids',
+				'no_found_rows'  => true,
+				'orderby'        => 'ID',
+				'order'          => 'ASC',
+			)
+		);
+
+		$enqueued = 0;
+		$skipped  = 0;
+		foreach ( (array) $ids as $pid ) {
+			$pid = (int) $pid;
+			if ( $pid <= 0 ) {
+				continue;
+			}
+			foreach ( $targetLangs as $lc ) {
+				if ( $onlyBelowGate && BundleStore::isIndexable( $lc, $pid ) ) {
+					++$skipped;
+					continue;
+				}
+				$enqueued += self::enqueuePost( $pid, array( $lc ), 'backfill' );
+			}
+		}
+
+		if ( $enqueued > 0 ) {
+			self::scheduleCron();
+		}
+
+		$msg = $enqueued > 0
+			? sprintf( '已入队 %d 项待译任务（扫描 %d 篇，自动跳过已完稿 %d 项），后台 Cron 将按批次自动推进。', $enqueued, count( (array) $ids ), $skipped )
+			: sprintf( '扫描 %d 篇内容，所选类型下全部 %d 项均已达到收录门禁，无需重复入队！', count( (array) $ids ), $skipped );
+
+		return array(
+			'ok'               => true,
+			'enqueued'         => $enqueued,
+			'skipped_complete' => $skipped,
+			'posts_scanned'    => count( (array) $ids ),
+			'types'            => $cleanPt,
+			'langs'            => $targetLangs,
+			'message'          => $msg,
+		);
+	}
+
+	/**
 	 * Background cron callback (only executes LLM calls when an API key is configured;
 	 * otherwise leaves items cleanly in `pending` for Antigravity takeover!).
 	 */
