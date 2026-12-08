@@ -8,7 +8,7 @@
 [![Tests](https://img.shields.io/badge/Assertions-118%20Passed-09090b)](#验证与开发)
 [![License](https://img.shields.io/badge/License-GPL--2.0--or--later-09090b)](./LICENSE)
 
-**核心一句话**：把传统多语言插件的“碎词机翻 + 大表慢查询 + 拖垮 Google 收录”彻底重写——**前台 `0` 次 SQL 查询、整句级母语语序重排、未满 `95%` 自动防收录保护、静态页一次精翻永久锁死、日更博客全自动翻译，且支持反重力 AI（Antigravity）/ Claude Code 一键零 API 费远程接管。**
+**核心一句话**：把传统多语言插件的“碎词机翻 + 大表慢查询 + 拖垮 Google 收录”彻底重写——**前台 `0` 次 SQL 查询、整句级母语语序重排、未满 `95%` 自动防收录保护、静态页一次精翻永久锁死、日更博客全自动翻译，并通过开放 REST API 原生支持任意 AI Agent（Antigravity 反重力 / Claude Code (CC) / Codex / ZCode / DSH / Cursor 等）一键零 API 费远程接管。**
 
 ---
 
@@ -22,7 +22,7 @@
 | **翻译质量与语序** | **整句 `<b1>`/`<a1>` 块级重排**，带加粗/内链长句可按母语自然倒装，零 XSS 白名单还原 | 按 DOM 碎节点切词，加粗/链接前后割裂，阿语/俄语/西语语序生硬 | 靠人工逐页建副本或普通机翻接口，维护成本极高 | 普通机翻为主，难以做行业人设与买手词本地化 |
 | **Google 多语收录保护** | **独创 `95%` 完稿收录门禁**：未达标页面与未译归档页自动 `noindex` 且移出 `hreflang`/Sitemap，达标自动放行 | 无完稿门禁，半成品机翻页直接喂给 Google，极易触发 **「已抓取-当前未编入索引」** | 需人工逐页管控索引状态，极易漏配 | 开通即全站暴露机翻页，易稀释全站抓取配额 |
 | **多语 SEO（Title/Meta/FAQ）** | **Track A 母语买手词重写**（严格控字 `Title ≤ 65` / `Meta ≤ 158` + JSON-LD + 原生联动 Rank Math Sitemap） | 仅字面直译标题，且机翻 URL Slug 极易引发大面积 404/重定向 | 配置项极度繁琐，学习成本高 | 很难深度定制本地采购商搜索词 |
-| **长期费用与扩展性** | **开源免费（GPL-2.0）**；静态页 SHA-1 永久锁零重翻费；支持**反重力 AI 零 API 费接管**或直连 DeepSeek/Gemini/OpenAI/Claude | Pro 年费 + 昂贵翻译额度 | 每年续费，多站点授权贵 | 按字数与月访问量阶梯收年费，流量一大账单飙升 |
+| **长期费用与扩展性** | **开源免费（GPL-2.0）**；静态页 SHA-1 永久锁零重翻费；支持**任意 AI Agent（反重力 / CC / Codex / ZCode / DSH 等）零 API 费接管**或直连 DeepSeek/Gemini/OpenAI/Claude | Pro 年费 + 昂贵翻译额度 | 每年续费，多站点授权贵 | 按字数与月访问量阶梯收年费，流量一大账单飙升 |
 | **外贸询盘转化闭环** | **原生内置 CF7 7 国校验本地化 + 自动在询盘邮件附带访客语种与来源外语 URL + 按页媒体/PDF 替换** | 需额外插件或手写代码折腾 | 表单联动配置复杂 | 难以无缝打通本地 CF7 与 CRM 归因 |
 | **整页缓存兼容性** | 与 **`EvolutionCache`** 原生握手：精准隔离 `/es/`、`/ar/` 缓存 Key + 15ms 本机回环抽取 | 经常与整页缓存串语种或预热卡死 | 缓存预热体积翻倍，配置复杂 | 不适用本地页缓存体系 |
 
@@ -41,8 +41,9 @@
 4. **静态页永久锁死 + 日更文章全自动**
    - **静态页 SHA-1 永久锁定**：首页、产品页、工厂页精翻锁死（`status=2`），原文不变永远不重复花钱重翻；
    - **日更文章异步队列**：发布新博客自动入队，后台静默按设定好的品牌人设与术语锁完成语义翻译，支持 **DeepSeek V3 / Google Gemini 2.5 Flash / OpenAI GPT-4o / Anthropic Claude** 或自定义 OpenAI 兼容接口（Qwen / Moonshot / OpenRouter / vLLM）。
-5. **反重力 AI（Antigravity）& Claude Code 原生一键接管**
-   - 内置 `14` 个受高熵密钥（`X-EvolutionTranslate-Key`）保护的 REST 接口（`/wp-json/evolutiontranslate/v1/*`）。在后台直接复制一条接管指令发给你的 AI Agent，即可由 AI 自动完成整站体检 → 设定人设 → 分批整页语义精翻 → 锁死 `status=2` → 放行 `95%` 收录门禁 → 刷新缓存全流程，**完全免额外翻译 API 费用**。
+5. **开放 REST API，原生支持全系 AI Agent 一键接管（不绑死单一工具）**
+   - 内置 `14` 个受高熵密钥（`X-EvolutionTranslate-Key`）保护的标准 REST 接口（`/wp-json/evolutiontranslate/v1/*`）。
+   - **不限定任何单一客户端**：无论你用的是 **Antigravity（反重力）、Claude Code（CC）、OpenAI Codex、ZCode、DSH、Cursor、Windsurf**，还是任何能发 HTTP 请求的 AI Agent / 自动化脚本，在后台直接复制一条接管指令发给它，即可全自动完成「整站体检 → 设定人设 → 分批整页语义精翻 → 锁死 `status=2` → 放行 `95%` 收录门禁 → 刷新缓存」全流程，**完全免额外翻译 API 费用**。
 6. **外贸独立站全链路转化细节拉满**
    - **20 种内置语种**（含 `ar / he / fa` 阿拉伯语、希伯来语、波斯语 RTL 从右到左自动切换 `<html lang dir="rtl">`）；
    - **5 套高定前端语言切换器**（默认 `V1` `0px` 尖锐直角矢量国旗 + 大写语种码下拉，零外链依赖）；
@@ -94,8 +95,8 @@
 ### 第 3 步：选择翻译引擎 / 迁移旧站（Tab 5：`反重力 AI 接管 & 自动队列`）
 你可以按团队习惯自由选择以下 **两种模式（可同时配合使用）**：
 
-- **模式 1：反重力 AI / Claude Code 一键接管（强烈推荐用于核心页面，零额外 API 费）**
-  - 在 Tab 5 页面直接点击 **「复制一键接管指令」**（内含站点地址与 `X-EvolutionTranslate-Key`），粘贴发给 Antigravity 或 Claude Code 即可全自动完成整站语义精翻、双轨 SEO 重写与 `95%` 门禁解锁。
+- **模式 1：AI Agent 一键远程接管（强烈推荐用于核心页面，零额外 API 费、不限工具）**
+  - 在 Tab 5 页面直接点击 **「复制一键接管指令」**（内含站点地址与 `X-EvolutionTranslate-Key`），粘贴发给你顺手的任意 AI 编程工具——**Antigravity（反重力）、Claude Code（CC）、Codex、ZCode、DSH、Cursor、Windsurf** 等全系通用，即可全自动完成整站语义精翻、双轨 SEO 重写与 `95%` 门禁解锁。
 - **模式 2：内置大模型异步自动队列（推荐用于每日新发博客自动翻译）**
   - 选择预设引擎：**DeepSeek V3**（性价比极高，默认 `deepseek-chat`）、**Google Gemini**（`gemini-2.5-flash`）、**OpenAI**（`gpt-4o`）、**Anthropic Claude**（`claude-3-5-sonnet-latest`）或任意 OpenAI 兼容接口；
   - 填入 API Key → 点击 **「测试连通性」** → 开启**「新文章发布自动入队」**。以后只要点发布文章，后台 Cron 会自动异步翻译并刷新缓存，完全免人工干预。
@@ -114,8 +115,8 @@
 - 左侧选页面与语种，中间看英文原文，右侧直接改译文并自动升为 **`status=2` 永久锁死**（后续自动队列绝不覆盖人工定稿）；
 - **按页媒体/PDF 覆盖**：如果俄语站或阿语站需要换不同语言的规格书 PDF、带文字 Banner 图，可直接在校对台为该语种单独指定替换媒体 URL。
 
-### 3. 配合 AI Agent 远程接管（REST API 全景）
-所有接口统一挂在 `/wp-json/evolutiontranslate/v1/`，通过请求头 `X-EvolutionTranslate-Key: <你的密钥>` 鉴权：
+### 3. 配合全系 AI Agent 远程接管（开放 REST API 全景）
+所有接口统一挂在 `/wp-json/evolutiontranslate/v1/`，通过请求头 `X-EvolutionTranslate-Key: <你的密钥>` 鉴权，**Antigravity（反重力）、Claude Code（CC）、Codex、ZCode、DSH、Cursor** 及任意自定义脚本均可直接调用：
 
 | 接口 | 方法 | 作用 |
 |---|---|---|
