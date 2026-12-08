@@ -392,6 +392,74 @@ foreach ( array( 'es', 'ru', 'ar', 'fr', 'de', 'pt', 'it' ) as $lCode ) {
 	}
 }
 
+// 12. Regression: Dedicated mobile switcher placement (`header` / `bottom-left` / `bottom-right` / `none`).
+require_once EVOT_DIR . 'includes/FrontendSwitcher.php';
+
+$mbClean = Options::sanitize(
+	array(
+		'switcher_mobile_mode'            => 'header',
+		'switcher_mobile_breakpoint'      => 960,
+		'switcher_mobile_bottom_offset'   => 24,
+		'switcher_mobile_header_selector' => '.nvh-burger<script>{};',
+	)
+);
+evot_assert( 'header' === $mbClean['switcher_mobile_mode'], 'Mobile mode header accepted' );
+evot_assert( 960 === $mbClean['switcher_mobile_breakpoint'], 'Mobile breakpoint 960 accepted' );
+evot_assert( 24 === $mbClean['switcher_mobile_bottom_offset'], 'Mobile bottom offset 24 accepted' );
+evot_assert( '.nvh-burger' === $mbClean['switcher_mobile_header_selector'], 'Mobile header selector strips HTML tags and braces cleanly' );
+
+$mbClamp = Options::sanitize(
+	array(
+		'switcher_mobile_mode'          => 'invalid-pos',
+		'switcher_mobile_breakpoint'    => 9999,
+		'switcher_mobile_bottom_offset' => 2,
+	)
+);
+evot_assert( 'none' === $mbClamp['switcher_mobile_mode'] || 'header' === $mbClamp['switcher_mobile_mode'], 'Invalid mobile mode rejected' );
+evot_assert( 1280 === $mbClamp['switcher_mobile_breakpoint'], 'Mobile breakpoint clamped to 1280 max' );
+evot_assert( 8 === $mbClamp['switcher_mobile_bottom_offset'], 'Mobile bottom offset clamped to 8 min' );
+
+$noneHtml = \EvolutionTranslate\FrontendSwitcher::renderMobilePlacement( array( 'switcher_mobile_mode' => 'none' ) );
+evot_assert( '' === $noneHtml, 'Mobile placement none emits empty HTML' );
+
+$hdrHtml = \EvolutionTranslate\FrontendSwitcher::renderMobilePlacement(
+	array(
+		'switcher_mobile_mode'            => 'header',
+		'switcher_mobile_header_selector' => '.nvh-burger',
+		'switcher_mobile_bottom_offset'   => 20,
+	)
+);
+evot_assert( false !== strpos( $hdrHtml, 'evot-mobile-header-slot' ), 'Mobile header placement renders slot container' );
+evot_assert( false !== strpos( $hdrHtml, 'data-evot-target=".nvh-burger"' ), 'Mobile header placement embeds custom target selector' );
+evot_assert( false !== strpos( $hdrHtml, 'min-width:74px' ), 'Mobile header placement uses compact 74px trigger' );
+
+$blHtml = \EvolutionTranslate\FrontendSwitcher::renderMobilePlacement(
+	array(
+		'switcher_mobile_mode'          => 'bottom-left',
+		'switcher_mobile_bottom_offset' => 26,
+	)
+);
+evot_assert( false !== strpos( $blHtml, 'evot-mobile-dock is-left' ), 'Mobile bottom-left renders dock with is-left' );
+evot_assert( false !== strpos( $blHtml, '--evot-mb-bottom:26px' ), 'Mobile bottom-left applies custom bottom offset' );
+
+$brHtml = \EvolutionTranslate\FrontendSwitcher::renderMobilePlacement( array( 'switcher_mobile_mode' => 'bottom-right' ) );
+evot_assert( false !== strpos( $brHtml, 'evot-mobile-dock is-right' ), 'Mobile bottom-right renders dock with is-right' );
+
+Options::patch(
+	array(
+		'switcher_mobile_mode'          => 'header',
+		'switcher_mobile_breakpoint'    => 960,
+		'switcher_mobile_bottom_offset' => 22,
+	)
+);
+ob_start();
+\EvolutionTranslate\FrontendSwitcher::renderFooterWidgetsAndAssets();
+$footerOut = (string) ob_get_clean();
+evot_assert( false !== strpos( $footerOut, '@media (min-width:961px){.evot-mobile-dock,.evot-mobile-header-slot' ), 'Desktop media query hides mobile switcher above breakpoint' );
+evot_assert( false !== strpos( $footerOut, 'function mountMobileHeader()' ), 'Header mode injects mobile burger auto-mount JS' );
+preg_match( '#<script[^>]*id="evot-switcher-js"[^>]*>(.*?)</script>#s', $footerOut, $jsM );
+evot_assert( ! empty( $jsM[1] ) && false === strpos( $jsM[1], '&&' ), 'Inline switcher JS contains zero bare && operators' );
+
 // Clean temporary test directory.
 $it = new RecursiveIteratorIterator(
 	new RecursiveDirectoryIterator( WP_CONTENT_DIR, RecursiveDirectoryIterator::SKIP_DOTS ),

@@ -42,8 +42,12 @@ final class Options {
 			'switcher_width'          => 114,        // px min-width for dropdown trigger
 			'switcher_auto_menu'      => 0,          // 1 = auto-append to primary nav menu
 			'switcher_menu_location'  => '',         // empty = first available nav menu
-			'switcher_floating_on'    => 0,          // 1 = also render corner floating switcher
-			'switcher_floating_pos'   => 'bottom-left', // bottom-left | bottom-right (avoids WhatsApp widget)
+			'switcher_floating_on'           => 0,          // 1 = also render corner floating switcher (desktop+mobile)
+			'switcher_floating_pos'          => 'bottom-left', // bottom-left | bottom-right (avoids WhatsApp widget)
+			'switcher_mobile_mode'           => 'none',     // none | header (left of burger) | bottom-left | bottom-right (mobile-only)
+			'switcher_mobile_breakpoint'     => 1024,       // px max-width triggering mobile placement (480..1280)
+			'switcher_mobile_bottom_offset'  => 18,         // px bottom safe offset for mobile corner dock (8..160)
+			'switcher_mobile_header_selector' => '',        // optional custom CSS selector for mobile burger/header target
 			'browser_lang_hint'       => 0,          // Q10: optional client-side non-intrusive language suggestion micro-bubble (never server 302!)
 			'compat_trp_shortcode'    => 1,          // Q3: register [language-switcher] alias for 0-code TRP drop-in
 
@@ -253,6 +257,20 @@ final class Options {
 		}
 		if ( isset( $in['switcher_floating_pos'] ) && in_array( $in['switcher_floating_pos'], array( 'bottom-left', 'bottom-right' ), true ) ) {
 			$clean['switcher_floating_pos'] = $in['switcher_floating_pos'];
+		}
+		if ( isset( $in['switcher_mobile_mode'] ) && in_array( $in['switcher_mobile_mode'], array( 'none', 'header', 'bottom-left', 'bottom-right' ), true ) ) {
+			$clean['switcher_mobile_mode'] = $in['switcher_mobile_mode'];
+		}
+		if ( isset( $in['switcher_mobile_breakpoint'] ) ) {
+			$clean['switcher_mobile_breakpoint'] = max( 480, min( 1280, (int) $in['switcher_mobile_breakpoint'] ) );
+		}
+		if ( isset( $in['switcher_mobile_bottom_offset'] ) ) {
+			$clean['switcher_mobile_bottom_offset'] = max( 8, min( 160, (int) $in['switcher_mobile_bottom_offset'] ) );
+		}
+		if ( isset( $in['switcher_mobile_header_selector'] ) ) {
+			$rawSel = sanitize_text_field( (string) $in['switcher_mobile_header_selector'] );
+			$rawSel = preg_replace( '/[<>{};`\\\\]+/', '', $rawSel );
+			$clean['switcher_mobile_header_selector'] = substr( trim( (string) $rawSel ), 0, 160 );
 		}
 		if ( isset( $in['switcher_radius'] ) ) {
 			$clean['switcher_radius'] = max( 0, min( 16, (int) $in['switcher_radius'] ) );

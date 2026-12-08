@@ -582,13 +582,96 @@ final class Admin {
 									<div class="evos-checks-stack evos-mt-10">
 										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[switcher_show_flags]" id="evotSwFlags" value="1" <?php checked( 1, (int) $opts['switcher_show_flags'] ); ?> /> 显示内联矢量高清国旗（0 外部图片请求）</label>
 										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[compat_trp_shortcode]" value="1" <?php checked( 1, (int) $opts['compat_trp_shortcode'] ); ?> /> 原地接管 <code>[language-switcher]</code> 短代码（零代码替换 TRP）</label>
-										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[switcher_auto_menu]" value="1" <?php checked( 1, (int) $opts['switcher_auto_menu'] ); ?> /> 自动追加到主导航菜单末尾</label>
-										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[switcher_floating_on]" value="1" <?php checked( 1, (int) $opts['switcher_floating_on'] ); ?> /> 同时开启左下角悬浮语言切换胶囊（自动避让右侧 WhatsApp）</label>
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[switcher_auto_menu]" value="1" <?php checked( 1, (int) $opts['switcher_auto_menu'] ); ?> /> 桌面端自动追加到主导航菜单末尾</label>
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[switcher_floating_on]" value="1" <?php checked( 1, (int) $opts['switcher_floating_on'] ); ?> /> 桌面+移动全局开启底角悬浮胶囊（仅移动端悬浮请用下方独立配置）</label>
 										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[browser_lang_hint]" value="1" <?php checked( 1, (int) $opts['browser_lang_hint'] ); ?> /> 开启首次访客非打扰母语切换轻提示气泡（严禁服务端 302 强跳，100% 保护 CF 缓存）</label>
 									</div>
+								</div>
+							</div>
 
-									<div class="evos-mt-14">
-										<button type="submit" class="evos-btn evos-btn--pri">保存语种与切换器配置</button>
+							<?php
+							$mbMode   = (string) ( $opts['switcher_mobile_mode'] ?? 'none' );
+							$mbBp     = (int) ( $opts['switcher_mobile_breakpoint'] ?? 1024 );
+							$mbOffset = (int) ( $opts['switcher_mobile_bottom_offset'] ?? 18 );
+							$mbSel    = (string) ( $opts['switcher_mobile_header_selector'] ?? '' );
+							?>
+							<div class="evos-card evos-mt-14">
+								<div class="evos-card__head">
+									<div>
+										<h2>移动端独立展示位（不隐藏在汉堡菜单内）</h2>
+										<div class="evos-muted" style="font-size:12px;margin-top:3px;">桌面端与移动端彻底解耦：仅在手机/平板视口生效，桌面端自动隐藏不重复。</div>
+									</div>
+									<span class="evos-chip"><span class="evos-dot evos-dot--ok"></span>适配 iPhone 安全区 &amp; RTL 自动镜像</span>
+								</div>
+
+								<div class="evos-mobile-cfg">
+									<div>
+										<div class="evos-mb-choices" id="evotMbModeGroup">
+											<label class="evos-mb-card <?php echo 'header' === $mbMode ? 'is-selected' : ''; ?>">
+												<input type="radio" name="<?php echo esc_attr( Options::OPT ); ?>[switcher_mobile_mode]" value="header" <?php checked( 'header', $mbMode ); ?> />
+												<div class="evos-mb-card__title">① 顶部 Header 栏（汉堡左侧） <span class="evos-chip evos-chip--xs">推荐</span></div>
+												<div class="evos-muted" style="font-size:11.5px;margin-top:3px;">自动插在主题汉堡按钮左侧，与 Logo 同排对齐；若极端主题无汉堡按钮则自动降级为左下角悬浮。</div>
+											</label>
+											<label class="evos-mb-card <?php echo 'bottom-left' === $mbMode ? 'is-selected' : ''; ?>">
+												<input type="radio" name="<?php echo esc_attr( Options::OPT ); ?>[switcher_mobile_mode]" value="bottom-left" <?php checked( 'bottom-left', $mbMode ); ?> />
+												<div class="evos-mb-card__title">② 左下角悬浮（仅移动端） <span class="evos-chip evos-chip--xs">推荐</span></div>
+												<div class="evos-muted" style="font-size:11.5px;margin-top:3px;">悬浮于屏幕左下角（自动避开右下角 WhatsApp/客服与返回顶部按钮），下拉列表向上展开。</div>
+											</label>
+											<label class="evos-mb-card <?php echo 'bottom-right' === $mbMode ? 'is-selected' : ''; ?>">
+												<input type="radio" name="<?php echo esc_attr( Options::OPT ); ?>[switcher_mobile_mode]" value="bottom-right" <?php checked( 'bottom-right', $mbMode ); ?> />
+												<div class="evos-mb-card__title">③ 右下角悬浮（仅移动端）</div>
+												<div class="evos-muted" style="font-size:11.5px;margin-top:3px;">适合左下角已有在线客服或促销入口的站点，列表自动右对齐向上展开。</div>
+											</label>
+											<label class="evos-mb-card <?php echo 'none' === $mbMode ? 'is-selected' : ''; ?>">
+												<input type="radio" name="<?php echo esc_attr( Options::OPT ); ?>[switcher_mobile_mode]" value="none" <?php checked( 'none', $mbMode ); ?> />
+												<div class="evos-mb-card__title">④ 仅随主题菜单折叠</div>
+												<div class="evos-muted" style="font-size:11.5px;margin-top:3px;">不额外渲染移动端独立入口，完全交给主题自身导航或自定义短代码控制。</div>
+											</label>
+										</div>
+
+										<div class="evos-grid-3 evos-mt-12">
+											<div class="evos-field">
+												<label class="evos-lbl">移动端触发断点 (px)</label>
+												<input type="number" min="480" max="1280" step="1" name="<?php echo esc_attr( Options::OPT ); ?>[switcher_mobile_breakpoint]" id="evotMbBp" value="<?php echo (int) $mbBp; ?>" class="evos-input evos-mono" />
+											</div>
+											<div class="evos-field">
+												<label class="evos-lbl">底角安全边距 (px)</label>
+												<input type="number" min="8" max="160" step="1" name="<?php echo esc_attr( Options::OPT ); ?>[switcher_mobile_bottom_offset]" id="evotMbOffset" value="<?php echo (int) $mbOffset; ?>" class="evos-input evos-mono" />
+											</div>
+											<div class="evos-field">
+												<label class="evos-lbl">Header 目标选择器（选填）</label>
+												<input type="text" name="<?php echo esc_attr( Options::OPT ); ?>[switcher_mobile_header_selector]" id="evotMbSelector" value="<?php echo esc_attr( $mbSel ); ?>" placeholder="留空自动识别主流主题汉堡按钮" class="evos-input evos-mono" />
+											</div>
+										</div>
+
+										<div class="evos-mt-14">
+											<button type="submit" class="evos-btn evos-btn--pri">保存语种、桌面端与移动端配置</button>
+										</div>
+									</div>
+
+									<div class="evos-phone-wrap">
+										<div class="evos-phone-caption evos-mono">MOBILE 390px LIVE PREVIEW</div>
+										<div class="evos-phone" id="evotMobilePhone">
+											<div class="evos-phone__head">
+												<span class="evos-phone__brand">BRAND</span>
+												<span class="evos-phone__slot-head" id="evotPhoneHeadMount"></span>
+												<span class="evos-phone__burger" aria-hidden="true"><span></span><span></span><span></span></span>
+											</div>
+											<div class="evos-phone__hero">
+												<div class="evos-phone__hero-bar"></div>
+												<div class="evos-phone__hero-sub"></div>
+											</div>
+											<div class="evos-phone__body">
+												<div class="evos-phone__line"></div>
+												<div class="evos-phone__line is-short"></div>
+												<div class="evos-phone__slot-bl" id="evotPhoneBlMount"></div>
+												<div class="evos-phone__slot-br" id="evotPhoneBrMount"></div>
+												<div class="evos-phone__rtools" aria-hidden="true">
+													<span>&uarr;</span>
+													<span>&#9993;</span>
+												</div>
+											</div>
+										</div>
 									</div>
 								</div>
 							</div>

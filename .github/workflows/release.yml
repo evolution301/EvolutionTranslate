@@ -69,7 +69,7 @@ jobs:
           ## EvolutionTranslate ${TAG} — AI 整页语义多语言引擎
 
           - **一键安装 / 升级**：下载下方 \`evolution-translate.zip\` 直接在 WordPress 后台「插件 → 安装插件 → 上传插件」启用；已安装站点的后台将通过 GitHub Releases 自动推送一键升级。
-          - **核心亮点**：\`O(1)\` 编译态 PHP 数组快照（0 慢查询） · \`<b1>/<a1>\` 块级整句语序重排 · \`95%\` Google 完稿收录门禁 · 静态页 \`SHA-1\` 永久锁 + 日更文章异步队列 · 反重力 AI 一键接管 REST API · 原生联动 \`EvolutionCache\`。
+          - **核心亮点**：\`O(1)\` 编译态 PHP 数组快照（0 慢查询） · \`<b1>/<a1>\` 块级整句语序重排 · \`95%\` Google 完稿收录门禁 · 移动端独立展示位（Header 汉堡左侧 / 左下角悬浮） · 开放 REST API 支持反重力 / CC / Codex / ZCode / DSH 等任意 AI Agent 接管 · 原生联动 \`EvolutionCache\`。
           EOF
 
       - name: Publish GitHub Release

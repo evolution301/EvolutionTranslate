@@ -414,6 +414,7 @@
         + codes.map(function (c) {
           return '<span style="display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:' + (c === state.feLang ? '700' : '500') + ';cursor:pointer;" data-fe-pick="' + c + '">' + flag(c) + esc(fmt(c)) + '</span>';
         }).join('<span style="opacity:.3">/</span>') + '</div>';
+      renderMobilePreview();
       return;
     }
 
@@ -422,6 +423,7 @@
         + codes.map(function (c) {
           return '<div data-fe-pick="' + c + '" style="display:flex;align-items:center;gap:7px;padding:7px 10px;border:1px solid ' + (c === state.feLang ? '#09090B' : '#E4E4E7') + ';background:#FFF;color:#09090B;border-radius:' + rad + 'px;font-size:12px;font-weight:700;cursor:pointer;">' + flag(c) + esc(fmt(c)) + '</div>';
         }).join('') + '</div>';
+      renderMobilePreview();
       return;
     }
 
@@ -440,18 +442,70 @@
           return '<div data-fe-pick="' + c + '" style="display:flex;align-items:center;gap:9px;padding:7px 13px;font-size:12.5px;font-weight:700;cursor:pointer;">' + flag(c) + '<span>' + esc(fmt(c)) + '</span></div>';
         }).join('') + '</div>' : '')
       + '</div>';
+    renderMobilePreview();
+  }
+
+  function renderMobilePreview() {
+    var headSlot = document.getElementById('evotPhoneHeadMount');
+    var blSlot = document.getElementById('evotPhoneBlMount');
+    var brSlot = document.getElementById('evotPhoneBrMount');
+    var group = document.getElementById('evotMbModeGroup');
+    if (!headSlot || !blSlot || !brSlot || !group) return;
+
+    var checked = group.querySelector('input[type="radio"]:checked');
+    var mode = checked ? checked.value : 'none';
+    var cards = group.querySelectorAll('.evos-mb-card');
+    for (var i = 0; i < cards.length; i++) {
+      var r = cards[i].querySelector('input[type="radio"]');
+      cards[i].classList.toggle('is-selected', !!(r && r.checked));
+    }
+
+    var presetEl = document.getElementById('evotSwPreset');
+    var labelEl = document.getElementById('evotSwLabel');
+    var radEl = document.getElementById('evotSwRadius');
+    var flagEl = document.getElementById('evotSwFlags');
+    var offEl = document.getElementById('evotMbOffset');
+
+    var preset = presetEl ? presetEl.value : 'v1';
+    var lMode = labelEl ? labelEl.value : 'code';
+    var rad = radEl ? (parseInt(radEl.value, 10) || 0) : 0;
+    var showFlag = flagEl ? flagEl.checked : true;
+    var offset = offEl ? Math.max(8, Math.min(48, Math.round((parseInt(offEl.value, 10) || 18) * 0.55))) : 10;
+
+    var m = (cfg.catalog && cfg.catalog[state.feLang]) ? cfg.catalog[state.feLang] : { upper: state.feLang.toUpperCase(), native: state.feLang };
+    var lbl = lMode === 'native' ? m.native : (lMode === 'both' ? m.upper : m.upper);
+    var fl = (showFlag && cfg.flags && cfg.flags[state.feLang]) ? cfg.flags[state.feLang] : '';
+    var effRad = (preset === 'v4' && rad === 0 && mode !== 'header') ? 999 : rad;
+    var isDark = preset === 'v3';
+    var bg = isDark ? '#09090B' : '#FFFFFF';
+    var fg = isDark ? '#FFFFFF' : '#09090B';
+    var bd = isDark ? '#27272A' : '#D4D4D8';
+
+    var chipHtml = '<span style="display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 7px;background:' + bg + ';color:' + fg + ';border:1px solid ' + bd + ';border-radius:' + effRad + 'px;font-size:10px;font-weight:700;box-shadow:' + (mode === 'header' ? 'none' : '0 4px 12px rgba(9,9,11,.14)') + ';">'
+      + (fl ? '<span style="display:inline-flex;transform:scale(.75);transform-origin:left center;">' + fl + '</span>' : '')
+      + '<span>' + esc(lbl) + '</span><span style="font-size:8px;">▾</span></span>';
+
+    headSlot.innerHTML = mode === 'header' ? chipHtml : '';
+    blSlot.innerHTML = mode === 'bottom-left' ? chipHtml : '';
+    brSlot.innerHTML = mode === 'bottom-right' ? chipHtml : '';
+    blSlot.style.bottom = offset + 'px';
+    brSlot.style.bottom = offset + 'px';
   }
 
   function initFePreview() {
     var mount = document.getElementById('evotFePreviewMount');
     if (!mount) return;
-    ['evotSwPreset', 'evotSwLabel', 'evotSwRadius', 'evotSwFlags'].forEach(function (id) {
+    ['evotSwPreset', 'evotSwLabel', 'evotSwRadius', 'evotSwFlags', 'evotMbBp', 'evotMbOffset'].forEach(function (id) {
       var el = document.getElementById(id);
       if (el) {
         el.addEventListener('input', renderFePreview);
         el.addEventListener('change', renderFePreview);
       }
     });
+    var mbGroup = document.getElementById('evotMbModeGroup');
+    if (mbGroup) {
+      mbGroup.addEventListener('change', renderMobilePreview);
+    }
     mount.addEventListener('click', function (e) {
       if (e.target.closest('#evotFeTrig')) {
         state.feOpen = !state.feOpen;

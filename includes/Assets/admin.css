@@ -703,6 +703,208 @@
   color: #FFFFFF;
 }
 
+/* Mobile Placement Config & 390px Live Phone Preview (Tab 3) */
+.evos-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.evos-mt-12 {
+  margin-top: 12px;
+}
+
+.evos-mobile-cfg {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 232px;
+  gap: 18px;
+  align-items: start;
+}
+
+.evos-mb-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.evos-mb-card {
+  display: block;
+  padding: 12px 13px;
+  border: 1px solid var(--evos-border);
+  border-radius: 10px;
+  background: var(--evos-surface);
+  cursor: pointer;
+  transition: border-color 0.15s var(--evos-ease), background-color 0.15s var(--evos-ease);
+}
+
+.evos-mb-card:hover {
+  border-color: var(--evos-border-strong);
+  background: var(--evos-bg);
+}
+
+.evos-mb-card.is-selected {
+  border-color: var(--evos-ink);
+  background: var(--evos-bg);
+  box-shadow: 0 0 0 1px var(--evos-ink);
+}
+
+.evos-mb-card input[type="radio"] {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.evos-mb-card__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--evos-ink);
+}
+
+.evos-phone-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.evos-phone-caption {
+  font-size: 10.5px;
+  color: var(--evos-ink-muted);
+  letter-spacing: 0.04em;
+}
+
+.evos-phone {
+  width: 220px;
+  border: 2px solid #18181B;
+  border-radius: 18px;
+  overflow: hidden;
+  background: #FFFFFF;
+  box-shadow: 0 12px 28px -12px rgba(9, 9, 11, 0.18);
+}
+
+.evos-phone__head {
+  height: 44px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  background: #FFFFFF;
+  border-bottom: 1px solid #E4E4E7;
+}
+
+.evos-phone__brand {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #09090B;
+}
+
+.evos-phone__slot-head {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+}
+
+.evos-phone__burger {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 16px;
+  flex-shrink: 0;
+}
+
+.evos-phone__burger span {
+  display: block;
+  height: 1.5px;
+  background: #09090B;
+}
+
+.evos-phone__hero {
+  height: 92px;
+  padding: 14px 12px;
+  background: #18181B;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.evos-phone__hero-bar {
+  width: 68%;
+  height: 8px;
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.evos-phone__hero-sub {
+  width: 44%;
+  height: 5px;
+  background: rgba(255, 255, 255, 0.35);
+}
+
+.evos-phone__body {
+  position: relative;
+  height: 126px;
+  padding: 14px 12px;
+  background: #FAFAFA;
+}
+
+.evos-phone__line {
+  height: 6px;
+  background: #E4E4E7;
+  margin-bottom: 8px;
+}
+
+.evos-phone__line.is-short {
+  width: 60%;
+}
+
+.evos-phone__slot-bl {
+  position: absolute;
+  bottom: 10px;
+  inset-inline-start: 10px;
+}
+
+.evos-phone__slot-br {
+  position: absolute;
+  bottom: 10px;
+  inset-inline-end: 10px;
+  z-index: 3;
+}
+
+.evos-phone__rtools {
+  position: absolute;
+  bottom: 10px;
+  inset-inline-end: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.evos-phone__rtools span {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #FFFFFF;
+  border: 1px solid #D4D4D8;
+  color: #52525B;
+  font-size: 10px;
+}
+
+@media (max-width: 960px) {
+  .evos-mobile-cfg,
+  .evos-mb-choices,
+  .evos-grid-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
 .evos-codebox {
   margin: 10px 0 0;
   padding: 12px;

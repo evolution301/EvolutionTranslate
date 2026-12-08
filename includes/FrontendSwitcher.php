@@ -143,7 +143,7 @@ final class FrontendSwitcher {
 		$showFlags = ! empty( $opts['switcher_show_flags'] );
 		$labelMode = (string) ( $opts['switcher_label_mode'] ?? 'code' );
 		$radius    = max( 0, min( 16, (int) ( $opts['switcher_radius'] ?? 0 ) ) );
-		$minWidth  = max( 84, min( 240, (int) ( $opts['switcher_width'] ?? 114 ) ) );
+		$minWidth  = max( 68, min( 240, (int) ( $opts['switcher_width'] ?? 114 ) ) );
 		$theme     = (string) ( $opts['switcher_theme'] ?? 'light' );
 
 		$srcLang  = Router::sourceLang();
@@ -235,25 +235,98 @@ final class FrontendSwitcher {
 	}
 
 	/**
-	 * Output optional corner floating widget, optional Q10 client-side language hint bubble,
-	 * and minimal zero-dependency switcher CSS/JS in `wp_footer`.
+	 * Render dedicated mobile switcher container when `switcher_mobile_mode` is enabled
+	 * (`header` | `bottom-left` | `bottom-right`). Strictly hidden above `switcher_mobile_breakpoint`
+	 * so desktop layouts never duplicate the switcher.
+	 *
+	 * @param array<string,mixed> $overrides Optional runtime overrides (e.g. from unit tests).
+	 */
+	public static function renderMobilePlacement( array $overrides = array() ): string {
+		$opts = array_merge( Options::all(), $overrides );
+		$mode = (string) ( $opts['switcher_mobile_mode'] ?? 'none' );
+		if ( ! in_array( $mode, array( 'header', 'bottom-left', 'bottom-right' ), true ) ) {
+			return '';
+		}
+
+		$targets = Options::targetLangs();
+		if ( empty( $targets ) ) {
+			return '';
+		}
+
+		$basePreset = strtolower( (string) ( $opts['switcher_preset'] ?? 'v1' ) );
+		$offset     = max( 8, min( 160, (int) ( $opts['switcher_mobile_bottom_offset'] ?? 18 ) ) );
+
+		if ( 'header' === $mode ) {
+			$headerPreset = ( 'v3' === $basePreset ) ? 'v3' : 'v1';
+			$customSel    = trim( (string) ( $opts['switcher_mobile_header_selector'] ?? '' ) );
+			$inner        = self::render(
+				array_merge(
+					$overrides,
+					array(
+						'switcher_preset' => $headerPreset,
+						'switcher_width'  => 74,
+					)
+				)
+			);
+			if ( '' === $inner ) {
+				return '';
+			}
+			return '<div class="evot-mobile-header-slot" data-evot-mobile-header="1" data-evot-target="' . esc_attr( $customSel ) . '" data-no-translate="1" translate="no" style="--evot-mb-bottom:' . $offset . 'px;">'
+				. $inner
+				. '</div>';
+		}
+
+		$dockPreset = in_array( $basePreset, array( 'v1', 'v3', 'v4' ), true ) ? $basePreset : 'v1';
+		$posCls     = ( 'bottom-right' === $mode ) ? 'is-right' : 'is-left';
+		$inner      = self::render(
+			array_merge(
+				$overrides,
+				array(
+					'switcher_preset' => $dockPreset,
+					'switcher_width'  => 86,
+				)
+			)
+		);
+		if ( '' === $inner ) {
+			return '';
+		}
+		return '<div class="evot-mobile-dock ' . esc_attr( $posCls ) . '" data-evot-mobile-dock="1" data-no-translate="1" translate="no" style="--evot-mb-bottom:' . $offset . 'px;">'
+			. $inner
+			. '</div>';
+	}
+
+	/**
+	 * Output optional corner floating widget, optional mobile placement widget (`header` / `bottom-left` / `bottom-right`),
+	 * optional Q10 client-side language hint bubble, and minimal zero-dependency switcher CSS/JS in `wp_footer`.
 	 */
 	public static function renderFooterWidgetsAndAssets(): void {
 		if ( is_admin() ) {
 			return;
 		}
 
+		$mobileMode = (string) Options::get( 'switcher_mobile_mode', 'none' );
+		$mobileBp   = max( 480, min( 1280, (int) Options::get( 'switcher_mobile_breakpoint', 1024 ) ) );
+		$mobileHtml = self::renderMobilePlacement();
+		$hasMobile  = ( '' !== $mobileHtml );
+
 		if ( Options::get( 'switcher_floating_on', 0 ) ) {
-			$pos = 'bottom-right' === Options::get( 'switcher_floating_pos', 'bottom-left' ) ? 'is-right' : 'is-left';
-			echo '<div class="evot-floating-dock ' . esc_attr( $pos ) . '" data-no-translate="1" translate="no">'
+			$pos          = 'bottom-right' === Options::get( 'switcher_floating_pos', 'bottom-left' ) ? 'is-right' : 'is-left';
+			$hideMobileCl = ( 'bottom-left' === $mobileMode || 'bottom-right' === $mobileMode ) ? ' evot-hide-mobile' : '';
+			echo '<div class="evot-floating-dock ' . esc_attr( $pos . $hideMobileCl ) . '" data-no-translate="1" translate="no">'
 				. self::render( array( 'switcher_preset' => 'v4' ) ) // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
 				. '</div>';
+		}
+
+		if ( $hasMobile ) {
+			echo $mobileHtml; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
 		}
 
 		$hintOn = (bool) Options::get( 'browser_lang_hint', 0 ) && ! Router::isTranslatedRequest();
 		if ( ! self::$assetsNeeded && ! $hintOn ) {
 			return;
 		}
+
+		$desktopMin = $mobileBp + 1;
 
 		echo '<style id="evot-switcher-css">'
 			. '.evot-switcher,.evot-switcher *{box-sizing:border-box}'
@@ -285,7 +358,21 @@ final class FrontendSwitcher {
 			. '.evot-floating-dock{position:fixed;bottom:22px;z-index:99980}'
 			. '.evot-floating-dock.is-left{inset-inline-start:22px}'
 			. '.evot-floating-dock.is-right{inset-inline-end:22px}'
-			. '.evot-floating-dock .evot-sw__list{top:auto;bottom:calc(100% + 6px)}'
+			. '.evot-floating-dock .evot-sw__list,.evot-mobile-dock .evot-sw__list,.evot-mobile-header-slot.is-fallback-dock .evot-sw__list{top:auto;bottom:calc(100% + 6px)}'
+			. '.evot-mobile-dock{position:fixed;bottom:max(var(--evot-mb-bottom,18px),env(safe-area-inset-bottom,18px));z-index:99982}'
+			. '.evot-mobile-dock.is-left{inset-inline-start:16px}'
+			. '.evot-mobile-dock.is-right{inset-inline-end:16px}'
+			. '.evot-mobile-dock.is-right .evot-sw__list{inset-inline-start:auto;inset-inline-end:0}'
+			. '.evot-mobile-dock .evot-sw__btn{height:38px;padding:0 11px;font-size:12.5px;min-width:86px;box-shadow:0 8px 22px rgba(9,9,11,.12)}'
+			. '.evot-mobile-header-slot{display:none;align-items:center;flex-shrink:0;z-index:1005}'
+			. '.evot-mobile-header-slot.is-mounted{display:inline-flex;margin-inline-start:auto;margin-inline-end:10px}'
+			. '.evot-mobile-header-slot.is-mounted .evot-sw__btn{height:34px;padding:0 9px;gap:6px;font-size:12px;min-width:74px !important}'
+			. '.evot-mobile-header-slot.is-mounted .evot-flag{width:18px;height:13px}'
+			. '.evot-mobile-header-slot.is-mounted .evot-sw__list{inset-inline-start:auto;inset-inline-end:0;top:calc(100% + 4px);min-width:112px}'
+			. '.evot-mobile-header-slot.is-fallback-dock{display:inline-flex;position:fixed;bottom:max(var(--evot-mb-bottom,18px),env(safe-area-inset-bottom,18px));inset-inline-start:16px;z-index:99982}'
+			. '.evot-mobile-header-slot.is-fallback-dock .evot-sw__btn{height:38px;padding:0 11px;font-size:12.5px;box-shadow:0 8px 22px rgba(9,9,11,.12)}'
+			. '@media (min-width:' . $desktopMin . 'px){.evot-mobile-dock,.evot-mobile-header-slot,.evot-mobile-header-slot.is-mounted,.evot-mobile-header-slot.is-fallback-dock{display:none !important}}'
+			. '@media (max-width:' . $mobileBp . 'px){.evot-floating-dock.evot-hide-mobile{display:none !important}}'
 			. '.evot-lang-hint{position:fixed;bottom:20px;inset-inline-start:20px;z-index:99979;display:inline-flex;align-items:center;gap:10px;padding:9px 14px;background:#FFFFFF;color:#09090B;border:1px solid rgba(9,9,11,.14);border-radius:999px;box-shadow:0 14px 34px rgba(9,9,11,.12);font-size:12.5px}'
 			. '.evot-lang-hint a{color:#09090B;font-weight:700;text-decoration:underline;text-underline-offset:3px}'
 			. '.evot-lang-hint button{appearance:none;border:0;background:transparent;color:#71717A;font-size:15px;line-height:1;cursor:pointer;padding:2px 4px}'
@@ -311,6 +398,10 @@ final class FrontendSwitcher {
 			. 'function closeAll(except){var boxes=document.querySelectorAll("[data-evot-dd]");for(var i=0;i<boxes.length;i++){if(boxes[i]===except)continue;var b=boxes[i].querySelector(".evot-sw__btn"),l=boxes[i].querySelector(".evot-sw__list");if(b)b.setAttribute("aria-expanded","false");if(l)l.hidden=true;}}'
 			. 'document.addEventListener("click",function(e){var btn=e.target.closest?e.target.closest(".evot-sw__btn"):null;if(btn){var box=btn.closest("[data-evot-dd]");if(box){var list=box.querySelector(".evot-sw__list");var open=btn.getAttribute("aria-expanded")==="true";closeAll(box);btn.setAttribute("aria-expanded",open?"false":"true");if(list)list.hidden=open;return;}}if(!e.target.closest||!e.target.closest("[data-evot-dd]"))closeAll(null);});'
 			. 'document.addEventListener("keydown",function(e){if(e.key==="Escape"){var openBtn=document.querySelector(".evot-sw__btn[aria-expanded=\"true\"]");closeAll(null);if(openBtn)openBtn.focus();}});';
+
+		if ( 'header' === $mobileMode && $hasMobile ) {
+			echo 'function mountMobileHeader(){var slot=document.querySelector("[data-evot-mobile-header]");if(!slot)return;var custom=slot.getAttribute("data-evot-target")||"";var sels=[];if(custom){sels.push(custom);}sels=sels.concat([".nvh-burger",".evc-burger",".evg-burger",".menu-toggle",".mobile-menu-toggle",".ast-mobile-menu-trigger-minimal",".elementor-menu-toggle",".ct-header-trigger","header button[aria-label*=\"menu\" i]","header button[aria-controls*=\"menu\" i]","header .hamburger","button.menu-toggle"]);var target=null;for(var s=0;s<sels.length;s++){try{var el=document.querySelector(sels[s]);if(el){if(el!==slot){target=el;break;}}}catch(err){}}if(target){if(target.parentNode){target.parentNode.insertBefore(slot,target);slot.classList.add("is-mounted");return;}}slot.classList.add("is-fallback-dock");}if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",mountMobileHeader);}else{mountMobileHeader();}';
+		}
 
 		if ( $hintOn && ! empty( $hintMap ) ) {
 			echo 'try{if(!localStorage.getItem("evot_hint_off")){var map=' . wp_json_encode( $hintMap, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) . ';var nav=(navigator.language||"").slice(0,2).toLowerCase();if(map[nav]){var bar=document.createElement("div");bar.className="evot-lang-hint";bar.setAttribute("data-no-translate","1");bar.innerHTML="<span>"+map[nav].native+"?</span><a href=\""+map[nav].url+"\">Switch / 切换</a><button type=\"button\" aria-label=\"Dismiss\">&times;</button>";bar.querySelector("button").onclick=function(){localStorage.setItem("evot_hint_off","1");bar.remove();};document.body.appendChild(bar);}}}catch(err){}';

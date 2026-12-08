@@ -5,7 +5,7 @@
 [![Release](https://img.shields.io/github/v/release/evolution301/EvolutionTranslate?color=09090b)](https://github.com/evolution301/EvolutionTranslate/releases)
 [![WordPress](https://img.shields.io/badge/WordPress-5.8%2B-09090b)](https://wordpress.org/)
 [![PHP](https://img.shields.io/badge/PHP-7.4%2B-09090b)](https://www.php.net/)
-[![Tests](https://img.shields.io/badge/Assertions-118%20Passed-09090b)](#验证与开发)
+[![Tests](https://img.shields.io/badge/Assertions-135%20Passed-09090b)](#验证与开发)
 [![License](https://img.shields.io/badge/License-GPL--2.0--or--later-09090b)](./LICENSE)
 
 **核心一句话**：把传统多语言插件的“碎词机翻 + 大表慢查询 + 拖垮 Google 收录”彻底重写——**前台 `0` 次 SQL 查询、整句级母语语序重排、未满 `95%` 自动防收录保护、静态页一次精翻永久锁死、日更博客全自动翻译，并通过开放 REST API 原生支持任意 AI Agent（Antigravity 反重力 / Claude Code (CC) / Codex / ZCode / DSH / Cursor 等）一键零 API 费远程接管。**
@@ -46,7 +46,7 @@
    - **不限定任何单一客户端**：无论你用的是 **Antigravity（反重力）、Claude Code（CC）、OpenAI Codex、ZCode、DSH、Cursor、Windsurf**，还是任何能发 HTTP 请求的 AI Agent / 自动化脚本，在后台直接复制一条接管指令发给它，即可全自动完成「整站体检 → 设定人设 → 分批整页语义精翻 → 锁死 `status=2` → 放行 `95%` 收录门禁 → 刷新缓存」全流程，**完全免额外翻译 API 费用**。
 6. **外贸独立站全链路转化细节拉满**
    - **20 种内置语种**（含 `ar / he / fa` 阿拉伯语、希伯来语、波斯语 RTL 从右到左自动切换 `<html lang dir="rtl">`）；
-   - **5 套高定前端语言切换器**（默认 `V1` `0px` 尖锐直角矢量国旗 + 大写语种码下拉，零外链依赖）；
+   - **5 套高定前端语言切换器 + 移动端独立展示位**：默认 `V1` `0px` 尖锐直角矢量国旗 + 大写语种码下拉；**桌面端与移动端解耦配置**，手机端可一键选择「① 顶部 Header 汉堡左侧自动挂载」或「② 左下角 / ③ 右下角仅移动端悬浮」（向上展开、适配 iPhone 安全区、避开右下角客服/返回顶部、桌面端零重复）；
    - **CF7 表单全链路本地化与归因**：内置法/西/俄/阿/葡/德/意 7 国表单校验提示词库，自动注入 `window.EVOT_LANG`，并在发往业务员的询盘邮件末尾自动标注 `Visitor Language` 与来源外语页面 URL；
    - **干净英文 URL + TranslatePress 无痛平替**：保持 `/es/about/`、`/ar/about/` 干净目录路径（不把 URL 机翻成乱码引发 404），支持一键仅回收旧 TranslatePress 里 `status=2` 的人工精品译文（自动丢弃 `status=1` 机翻垃圾），并原生兼容 `[language-switcher]` 短代码。
 
@@ -74,7 +74,13 @@
 ### 第 1 步：语种与前端切换器（Tab 3：`语种与前端切换器`）
 1. **选择源语言**（默认 `en` 英语）与**勾选目标语种**（支持 20 种主流外贸语种：`en, fr, es, ru, ar, pt, de, it, nl, pl, tr, ja, ko, zh, vi, th, id, he, fa, sv`）；
 2. **挑选前端切换器样式**：内置 `v1`–`v5` 共 5 套样式（推荐默认 `v1`：`0px` 矢量国旗 + 大写语种码下拉，适配高端独立站审美）；
-3. **挂载到导航栏或任意位置**（三选一）：
+3. **配置移动端独立展示位（不藏进汉堡菜单）**：
+   - 在 Tab 3 下方 **「移动端独立展示位」** 直接 4 选 1，右侧手机框实时预览：
+     - **① 顶部 Header 栏（汉堡左侧）**：手机端自动插在主题汉堡按钮左侧，与 Logo 同排对齐（找不到汉堡时自动降级为左下角悬浮）；
+     - **② 左下角悬浮（仅移动端）**：仅手机端生效、桌面端自动隐藏不重复，完美错开右下角 WhatsApp/客服与返回顶部，下拉向上展开；
+     - **③ 右下角悬浮（仅移动端）** / **④ 仅随菜单折叠**；
+   - 可按主题微调触发断点（默认 `1024px`）、底角安全边距（默认 `18px`）及可选 Header 汉堡 CSS 选择器。
+4. **桌面端挂载到导航栏或任意位置**（三选一）：
    - 开启后台「自动追加到主导航菜单」开关；
    - 在主题模板 / 页眉插入短代码：
      ```text
@@ -161,7 +167,7 @@ wp evolutiontranslate rotate_key   # 一键轮换 REST API 接管密钥
 
 ## 验证与开发
 
-本插件自带零外部依赖的回归测试套件（`v1.0.2` 共 **118 项断言**）：
+本插件自带零外部依赖的回归测试套件（`v1.0.3` 共 **135 项断言**）：
 
 ```bash
 php -l evolution-translate.php

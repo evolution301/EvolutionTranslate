@@ -2,6 +2,15 @@
 
 All notable changes to **EvolutionTranslate** are documented in this file.
 
+## [1.0.3] - 2026-12-08
+
+### Added
+- **Dedicated Mobile Switcher Placement (`Options`, `FrontendSwitcher`, `Admin`)**: Decouples mobile language switcher placement from desktop so mobile visitors never have to dig inside collapsed hamburger menus:
+  - **Mobile Header Slot (`header`)**: Auto-mounts a compact switcher immediately left of the theme's mobile hamburger button (supports `.nvh-burger`, `.evc-burger`, `.menu-toggle`, Astra, Elementor, Kadence/Blocksy, plus custom CSS selector override, with graceful fallback to bottom-left floating dock if no burger exists).
+  - **Mobile-Only Corner Dock (`bottom-left` / `bottom-right`)**: Floats only at `<= switcher_mobile_breakpoint` (hidden on desktop to prevent duplication), supports configurable bottom safe offset (`8–160px`), iPhone `safe-area-inset-bottom`, RTL mirroring, and upward-opening dropdown menus that avoid bottom-right WhatsApp/back-to-top widgets.
+  - **Live 390px Mobile Preview (`Admin` Tab 3)**: Added 4-way visual placement selector cards and a real-time 390px phone frame preview synced with preset, flags, label mode, radius, and bottom offset.
+- **Regression Coverage**: Expanded portable test suite from 118 to **135 assertions** covering mobile placement option sanitization, HTML/CSS rendering, desktop media-query hiding, and zero bare `&&` inline JS hygiene.
+
 ## [1.0.2] - 2026-12-08
 
 ### Fixed & Improved
