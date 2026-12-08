@@ -538,6 +538,12 @@ evot_assert( method_exists( '\\EvolutionTranslate\\QueueWorker', 'enqueueUntrans
 $promptRulesCheck = \EvolutionTranslate\Glossary::buildPromptRules( 'es' );
 evot_assert( false === strpos( $promptRulesCheck, 'FSC-C023485' ) && false === strpos( $promptRulesCheck, 'G2059' ) && false === strpos( $promptRulesCheck, 'B2601' ), 'Glossary prompt rules contain zero client SKU/cert identifiers' );
 
+// Test 19: Mobile header auto-mount uses language-independent selectors + data-ec-live (v1.0.10).
+$mobHdrHtml = \EvolutionTranslate\FrontendSwitcher::renderMobilePlacement( array( 'switcher_mobile_mode' => 'header' ) );
+evot_assert( false !== strpos( $mobHdrHtml, 'data-ec-live="1"' ), 'v1.0.10 mobile header slot includes data-ec-live="1" for 0ms Click-1 under cache' );
+$fsSrc = file_get_contents( EVOT_DIR . 'includes/FrontendSwitcher.php' );
+evot_assert( false !== strpos( $fsSrc, '.mobile-toggle' ) && false !== strpos( $fsSrc, '.nv-menu-toggle' ) && false !== strpos( $fsSrc, 'aria-controls*=\"nav\"' ), 'v1.0.10 mountMobileHeader includes language-independent burger selectors for AR/RU/CJK' );
+
 // 15. Regression: Admin.php HTML tag balance (prevents closing WP #wpbody-content & floating #wpfooter) and `?evot_v=` cache-busting immunity.
 $adminSrc = (string) file_get_contents( EVOT_DIR . 'includes/Admin.php' );
 $renderPos = strpos( $adminSrc, 'function renderPage' );

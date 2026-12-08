@@ -271,7 +271,7 @@ final class FrontendSwitcher {
 			if ( '' === $inner ) {
 				return '';
 			}
-			return '<div class="evot-mobile-header-slot" data-evot-mobile-header="1" data-evot-target="' . esc_attr( $customSel ) . '" data-no-translate="1" translate="no" style="--evot-mb-bottom:' . $offset . 'px;">'
+			return '<div class="evot-mobile-header-slot" data-evot-mobile-header="1" data-ec-live="1" data-evot-target="' . esc_attr( $customSel ) . '" data-no-translate="1" translate="no" style="--evot-mb-bottom:' . $offset . 'px;">'
 				. $inner
 				. '</div>';
 		}
@@ -290,7 +290,7 @@ final class FrontendSwitcher {
 		if ( '' === $inner ) {
 			return '';
 		}
-		return '<div class="evot-mobile-dock ' . esc_attr( $posCls ) . '" data-evot-mobile-dock="1" data-no-translate="1" translate="no" style="--evot-mb-bottom:' . $offset . 'px;">'
+		return '<div class="evot-mobile-dock ' . esc_attr( $posCls ) . '" data-evot-mobile-dock="1" data-ec-live="1" data-no-translate="1" translate="no" style="--evot-mb-bottom:' . $offset . 'px;">'
 			. $inner
 			. '</div>';
 	}
@@ -400,7 +400,7 @@ final class FrontendSwitcher {
 			. 'document.addEventListener("keydown",function(e){if(e.key==="Escape"){var openBtn=document.querySelector(".evot-sw__btn[aria-expanded=\"true\"]");closeAll(null);if(openBtn)openBtn.focus();}});';
 
 		if ( 'header' === $mobileMode && $hasMobile ) {
-			echo 'function mountMobileHeader(){var slot=document.querySelector("[data-evot-mobile-header]");if(!slot)return;var custom=slot.getAttribute("data-evot-target")||"";var sels=[];if(custom){sels.push(custom);}sels=sels.concat([".nvh-burger",".evc-burger",".evg-burger",".menu-toggle",".mobile-menu-toggle",".ast-mobile-menu-trigger-minimal",".elementor-menu-toggle",".ct-header-trigger","header button[aria-label*=\"menu\" i]","header button[aria-controls*=\"menu\" i]","header .hamburger","button.menu-toggle"]);var target=null;for(var s=0;s<sels.length;s++){try{var el=document.querySelector(sels[s]);if(el){if(el!==slot){target=el;break;}}}catch(err){}}if(target){if(target.parentNode){target.parentNode.insertBefore(slot,target);slot.classList.add("is-mounted");return;}}slot.classList.add("is-fallback-dock");}if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",mountMobileHeader);}else{mountMobileHeader();}';
+			echo 'function mountMobileHeader(){var slot=document.querySelector("[data-evot-mobile-header]");if(!slot)return;var custom=slot.getAttribute("data-evot-target")||"";var sels=[];if(custom){sels.push(custom);}sels=sels.concat([".nvh-burger",".evc-burger",".evg-burger",".nv-menu-toggle",".site-menu-toggle",".mobile-toggle","#mobileToggleBtn",".menu-toggle",".mobile-menu-toggle",".nav-toggle",".ast-mobile-menu-trigger-minimal",".elementor-menu-toggle",".ct-header-trigger","header button[aria-controls*=\"nav\" i]","header button[aria-controls*=\"menu\" i]","header button[aria-controls*=\"drawer\" i]","header button[aria-label*=\"menu\" i]","header .hamburger","button.menu-toggle"]);var target=null;for(var s=0;s<sels.length;s++){try{var el=document.querySelector(sels[s]);if(el){if(el!==slot){target=el;break;}}}catch(err){}}if(target){if(target.parentNode){target.parentNode.insertBefore(slot,target);slot.classList.add("is-mounted");return;}}slot.classList.add("is-fallback-dock");}if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",mountMobileHeader);}else{mountMobileHeader();}';
 		}
 
 		if ( $hintOn && ! empty( $hintMap ) ) {

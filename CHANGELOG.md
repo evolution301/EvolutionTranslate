@@ -2,6 +2,11 @@
 
 All notable changes to **EvolutionTranslate** are documented in this file.
 
+## [1.0.10] - 2026-12-08
+
+### Fixed
+- **Language-Independent Mobile Header Auto-Mount (`FrontendSwitcher`)**: Added language-agnostic hamburger selectors (`.mobile-toggle`, `#mobileToggleBtn`, `.nv-menu-toggle`, `.site-menu-toggle`, `.nav-toggle`, `aria-controls*="nav|drawer"`) so `switcher_mobile_mode = 'header'` reliably mounts beside the burger across all 20 languages even when `aria-label` is translated into Arabic, Russian, or CJK; also added `data-ec-live="1"` for 0ms Click-1 under `EvolutionCache`.
+
 ## [1.0.9] - 2026-12-08
 
 ### Fixed
