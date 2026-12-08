@@ -79,7 +79,7 @@ final class Options {
 			'auto_translate_types'    => array( 'post' ),
 			'llm_preset'              => 'deepseek', // deepseek | openai | gemini | anthropic | custom
 			'llm_base_url'            => 'https://api.deepseek.com/v1',
-			'llm_model'               => 'deepseek-chat',
+			'llm_model'               => 'deepseek-flash',
 			'llm_api_key'             => '',
 			'queue_batch_size'        => 2,
 

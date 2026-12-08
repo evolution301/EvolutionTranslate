@@ -818,12 +818,12 @@ final class Admin {
 									</div>
 
 									<div class="evos-field">
-										<label class="evos-lbl">一键切换大模型服务商预设</label>
+										<label class="evos-lbl">一键填充服务商接口预设（模型 ID 可随时手填最新版）</label>
 										<div class="evos-preset-bar" id="evotLlmPresets">
-											<button type="button" class="evos-btn evos-btn--sec" data-preset="deepseek" data-url="https://api.deepseek.com/v1" data-model="deepseek-chat">DeepSeek V3</button>
-											<button type="button" class="evos-btn evos-btn--sec" data-preset="gemini" data-url="https://generativelanguage.googleapis.com/v1beta" data-model="gemini-2.5-flash">Gemini 2.5 Flash</button>
-											<button type="button" class="evos-btn evos-btn--sec" data-preset="openai" data-url="https://api.openai.com/v1" data-model="gpt-4o">OpenAI GPT-4o</button>
-											<button type="button" class="evos-btn evos-btn--sec" data-preset="anthropic" data-url="https://api.anthropic.com/v1" data-model="claude-3-5-sonnet-latest">Claude Sonnet</button>
+											<button type="button" class="evos-btn evos-btn--sec" data-preset="deepseek" data-url="https://api.deepseek.com/v1" data-model="deepseek-flash">DeepSeek</button>
+											<button type="button" class="evos-btn evos-btn--sec" data-preset="gemini" data-url="https://generativelanguage.googleapis.com/v1beta" data-model="gemini-2.5-flash">Google Gemini</button>
+											<button type="button" class="evos-btn evos-btn--sec" data-preset="openai" data-url="https://api.openai.com/v1" data-model="gpt-5-mini">OpenAI</button>
+											<button type="button" class="evos-btn evos-btn--sec" data-preset="anthropic" data-url="https://api.anthropic.com/v1" data-model="claude-sonnet-4-5">Anthropic Claude</button>
 										</div>
 										<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[llm_preset]" id="evotLlmPresetInput" value="<?php echo esc_attr( (string) $opts['llm_preset'] ); ?>" />
 									</div>
@@ -834,8 +834,8 @@ final class Admin {
 											<input type="url" name="<?php echo esc_attr( Options::OPT ); ?>[llm_base_url]" id="evotLlmUrlInput" value="<?php echo esc_attr( (string) $opts['llm_base_url'] ); ?>" class="evos-input evos-mono" />
 										</div>
 										<div class="evos-field">
-											<label class="evos-lbl">模型名称 Model</label>
-											<input type="text" name="<?php echo esc_attr( Options::OPT ); ?>[llm_model]" id="evotLlmModelInput" value="<?php echo esc_attr( (string) $opts['llm_model'] ); ?>" class="evos-input evos-mono" />
+											<label class="evos-lbl">模型名称 Model（自由手填最新 ID）</label>
+											<input type="text" name="<?php echo esc_attr( Options::OPT ); ?>[llm_model]" id="evotLlmModelInput" value="<?php echo esc_attr( (string) $opts['llm_model'] ); ?>" placeholder="例如 deepseek-flash / 最新官方模型名" class="evos-input evos-mono" />
 										</div>
 									</div>
 

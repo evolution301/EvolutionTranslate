@@ -180,7 +180,7 @@ final class LlmClient {
 	private static function dispatchHttp( string $sysPrompt, string $userPrompt ): array {
 		$preset  = (string) Options::get( 'llm_preset', 'deepseek' );
 		$baseUrl = rtrim( (string) Options::get( 'llm_base_url', 'https://api.deepseek.com/v1' ), '/' );
-		$model   = trim( (string) Options::get( 'llm_model', 'deepseek-chat' ) );
+		$model   = trim( (string) Options::get( 'llm_model', 'deepseek-flash' ) );
 		$apiKey  = trim( (string) Options::get( 'llm_api_key', '' ) );
 
 		if ( 'gemini' === $preset ) {
@@ -223,7 +223,7 @@ final class LlmClient {
 		}
 
 		if ( 'anthropic' === $preset ) {
-			$cModel   = '' !== $model ? $model : 'claude-3-5-sonnet-latest';
+			$cModel   = '' !== $model ? $model : 'claude-sonnet-4-5';
 			$endpoint = 'https://api.anthropic.com/v1/messages';
 			$body     = array(
 				'model'       => $cModel,
@@ -268,7 +268,7 @@ final class LlmClient {
 			: $baseUrl . '/chat/completions';
 
 		$body = array(
-			'model'           => '' !== $model ? $model : 'deepseek-chat',
+			'model'           => '' !== $model ? $model : 'deepseek-flash',
 			'temperature'     => 0.2,
 			'response_format' => array( 'type' => 'json_object' ),
 			'messages'        => array(

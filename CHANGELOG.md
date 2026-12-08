@@ -2,6 +2,11 @@
 
 All notable changes to **EvolutionTranslate** are documented in this file.
 
+## [1.0.7] - 2026-12-08
+
+### Improved
+- **Evergreen LLM Presets & Docs (`Admin`, `README.md`, `README.zh-CN.md`)**: Replaced stale hardcoded version labels (`DeepSeek V3`, `GPT-4o`, `claude-3-5-sonnet-latest`) with clean evergreen provider presets (`DeepSeek`, `Google Gemini`, `OpenAI`, `Anthropic Claude`), updated DeepSeek preset default to `deepseek-flash`, and clarified that Model ID is fully open for any latest official or OpenAI-compatible model.
+
 ## [1.0.6] - 2026-12-08
 
 ### Improved
