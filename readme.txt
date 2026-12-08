@@ -4,7 +4,7 @@ Tags: translation, multilingual, seo, hreflang, ai-localization
 Requires at least: 5.8
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 1.0.8
+Stable tag: 1.0.9
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -15,6 +15,11 @@ AI-native whole-page semantic localization engine with O(1) compiled PHP snapsho
 EvolutionTranslate replaces bloated legacy translation plugins with an O(1) zero-SQL compiled snapshot architecture, whole-sentence inline-tag reordering, a 95% Readiness Indexation Gate, Contact Form 7 inquiry language attribution, and native EvolutionCache synergy.
 
 == Changelog ==
+
+= 1.0.9 =
+* Fixed stray closing `</div>` in `Admin::renderPage()` Tab 5 that prematurely closed WordPress `#wpbody-content` and caused `#wpfooter` (`Thank you for creating with WordPress.` / WP version) to float behind the console.
+* Added `?evot_v=EVOT_VERSION` cache-busting query arg on `admin.css` and `admin.js` so themes or security plugins stripping WordPress `?ver=` can never serve stale cached admin stylesheets after upgrades.
+* Added automated HTML tag-balance regression assertions (`<div>`, `<section>`, `<form>`, `<aside>`) for `Admin.php` in `tests/run-tests.php`.
 
 = 1.0.8 =
 * Added Mode B post-type checkboxes (posts, pages & custom product CPTs) and 1-click backfill enqueue for untranslated (<95%) content, plus sanitized Glossary prompt examples.

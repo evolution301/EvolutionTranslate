@@ -140,14 +140,14 @@ final class Admin {
 
 		wp_enqueue_style(
 			'evot-admin-vi2',
-			plugins_url( 'includes/Assets/admin.css', EVOT_FILE ),
+			add_query_arg( 'evot_v', EVOT_VERSION, plugins_url( 'includes/Assets/admin.css', EVOT_FILE ) ),
 			array(),
 			EVOT_VERSION
 		);
 
 		wp_enqueue_script(
 			'evot-admin-vi2',
-			plugins_url( 'includes/Assets/admin.js', EVOT_FILE ),
+			add_query_arg( 'evot_v', EVOT_VERSION, plugins_url( 'includes/Assets/admin.js', EVOT_FILE ) ),
 			array(),
 			EVOT_VERSION,
 			true
@@ -879,7 +879,6 @@ final class Admin {
 										<button type="button" class="evos-btn evos-btn--sec" id="evotBtnEnqueueBackfill">一键存量未满 95% 入队</button>
 									</div>
 									<p class="evos-hint evos-mt-8" style="margin-bottom:0;">纯 API 模式下，勾好上方类型并点「一键存量未满 95% 入队」，即可自动跳过已完稿页面、将未翻完的存量页面/文章/产品送入异步队列，零重复计费。</p>
-									</div>
 								</form>
 							</div>
 						</div>

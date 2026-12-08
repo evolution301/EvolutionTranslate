@@ -538,6 +538,17 @@ evot_assert( method_exists( '\\EvolutionTranslate\\QueueWorker', 'enqueueUntrans
 $promptRulesCheck = \EvolutionTranslate\Glossary::buildPromptRules( 'es' );
 evot_assert( false === strpos( $promptRulesCheck, 'FSC-C023485' ) && false === strpos( $promptRulesCheck, 'G2059' ) && false === strpos( $promptRulesCheck, 'B2601' ), 'Glossary prompt rules contain zero client SKU/cert identifiers' );
 
+// 15. Regression: Admin.php HTML tag balance (prevents closing WP #wpbody-content & floating #wpfooter) and `?evot_v=` cache-busting immunity.
+$adminSrc = (string) file_get_contents( EVOT_DIR . 'includes/Admin.php' );
+$renderPos = strpos( $adminSrc, 'function renderPage' );
+$renderSrc = false !== $renderPos ? substr( $adminSrc, $renderPos ) : $adminSrc;
+foreach ( array( 'div', 'section', 'form', 'aside' ) as $tagName ) {
+	$opens  = preg_match_all( '/<' . $tagName . '\b/i', $renderSrc );
+	$closes = preg_match_all( '/<\/' . $tagName . '>/i', $renderSrc );
+	evot_assert( $opens === $closes, "Admin::renderPage <{$tagName}> balanced (opens={$opens}, closes={$closes})" );
+}
+evot_assert( false !== strpos( $adminSrc, "add_query_arg( 'evot_v', EVOT_VERSION" ), 'Admin::enqueueAssets appends evot_v cache-buster immune to ?ver= strippers' );
+
 // Clean temporary test directory.
 $it = new RecursiveIteratorIterator(
 	new RecursiveDirectoryIterator( WP_CONTENT_DIR, RecursiveDirectoryIterator::SKIP_DOTS ),

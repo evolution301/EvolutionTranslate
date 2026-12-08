@@ -2,6 +2,13 @@
 
 All notable changes to **EvolutionTranslate** are documented in this file.
 
+## [1.0.9] - 2026-12-08
+
+### Fixed
+- **WP Admin Layout / `#wpfooter` Float Bug (`Admin`)**: Removed a stray closing `</div>` at the end of Tab 5 in `Admin::renderPage()` (introduced in `v1.0.8`) that prematurely closed WordPress `#wpbody-content` and caused `#wpfooter` (`Thank you for creating with WordPress.` / WP version) to overlap the middle of the console.
+- **Stale Admin CSS/JS Cache Immunity (`Admin`)**: Appended `?evot_v=EVOT_VERSION` to `admin.css` and `admin.js` URLs in `Admin::enqueueAssets()` so themes or security filters that strip WordPress `?ver=` (e.g. `remove_query_arg('ver', $src)`) can never trap Cloudflare or browser caches on outdated admin CSS/JS after plugin upgrades.
+- **Regression Coverage**: Added HTML tag-balance assertions (`<div>`, `<section>`, `<form>`, `<aside>`) and `evot_v` cache-busting checks on `includes/Admin.php` in `tests/run-tests.php`.
+
 ## [1.0.8] - 2026-12-08
 
 ### Added & Improved
