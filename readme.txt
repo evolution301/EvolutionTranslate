@@ -4,7 +4,7 @@ Tags: translation, multilingual, seo, hreflang, ai-localization
 Requires at least: 5.8
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 1.1.0
+Stable tag: 1.2.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -15,6 +15,12 @@ AI-native whole-page semantic localization engine with O(1) compiled PHP snapsho
 EvolutionTranslate replaces bloated legacy translation plugins with an O(1) zero-SQL compiled snapshot architecture, whole-sentence inline-tag reordering, a 95% Readiness Indexation Gate, Contact Form 7 inquiry language attribution, and native EvolutionCache synergy.
 
 == Changelog ==
+
+= 1.2.0 =
+* Upgraded Mode B Pure-API semantic engine (`LlmClient`, `Glossary`): short numeric index protocol (`"1".."25"`), 5-dimensional integrity check (tags, SKUs/certs, protected brand terms, SEO character limits, untranslated echo), automatic targeted Repair Pass, and strict rejection of broken `<b1>/<a1>` tags.
+* Added reasoning-model speed & cost tuning (`llm_effort`: `low` fast/cost-saving with Gemini `thinkingBudget: 0` & `max_tokens: 16384` vs `high` deep reasoning) plus 4 editorial tone presets (`editorial`, `b2b_trade`, `conversion`, `literal`), 9-language register guides, and custom correction notes (`llm_custom_prompt`).
+* Added live semantic preview sandbox (`POST /llm/preview`), foreground continuous queue runner with progress/pause in Tab 5, and 1-click per-page AI re-translation (`POST /queue/retranslate`, protecting `status=2` human locks) in Tab 2.
+* Strengthened RTL guard on `html[dir="rtl"] body` to keep `letter-spacing: 0 !important` against high-specificity theme rules.
 
 = 1.1.0 =
 * Fixed stale coverage on edited pages: `QueueWorker::onSavePost()` now recalculates real per-language coverage locally (0 HTTP loopback, <5ms, output-buffer isolated) via `DomExtractor::recalcPostCoverageLocal()`, immediately dropping heavily edited pages (<95%) back behind the 95% Indexation Gate while preserving indexation on minor edits (>=95%), safely guarding empty-body custom PHP templates, SKU-only (`total===0`) pages, hidden-title/inline-`<h1>` pages, and Rank Math `%title%` template variables.

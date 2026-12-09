@@ -2,6 +2,16 @@
 
 All notable changes to **EvolutionTranslate** are documented in this file.
 
+## [1.2.0] - 2026-12-09
+
+### Added & Improved
+- **Mode B Pure-API Semantic Translation Engine 2.0 (`LlmClient`, `Glossary`, `Options`, `QueueWorker`, `Rest`, `Admin`, `admin.js`)**:
+  - **Short Numeric Index Protocol**: Sends compact `"1".."25"` indices instead of 40-char SHA-1 hashes and maps back locally, cutting ~30% token overhead and eliminating hash transcription misses.
+  - **5-Dimensional Integrity Gate + Targeted Repair Pass**: Verifies inline `<b1>/<a1>` pairs (with zero invented/dropped tags), SKU/container/certification codes (`M2059`, `40HQ`, `ISO 9001:2015`, `FSC-C...`, `BS 5852`, `CAL 117`), protected brand/entity terms, SEO length limits (`title <= 65`, `meta_desc <= 158`), and untranslated prose echoes. Automatically triggers a targeted repair call on failed items and **refuses to persist broken `<b1>/<a1>` tags** that could corrupt DOM layout.
+  - **Reasoning-Model Speed & Cost Tuning (`llm_effort`)**: Raises output ceiling to `16384` tokens (eliminating empty-content truncation on reasoning models), sends `reasoning_effort` on DeepSeek/OpenAI, and sends `thinkingConfig: { thinkingBudget: 0 }` on Gemini Flash in `low` (fast/cost-saving) mode with graceful 400 fallback for legacy gateways.
+  - **Quality Tuning Controls & Live Preview Sandbox (`POST /llm/preview`)**: Adds 4 editorial tone presets (`editorial` / `b2b_trade` / `conversion` / `literal`), 9-language anti-translationese register guides, custom correction notes (`llm_custom_prompt`), live 4-segment preview sandbox in Tab 5, foreground continuous queue runner with live progress & pause, and 1-click page re-translation (`POST /queue/retranslate`) in Tab 2 protecting human-locked (`status=2`) entries.
+- **RTL Specificity Guard (`SeoHead`)**: Locks `letter-spacing: 0 !important` directly on `html[dir="rtl"] body` to override high-specificity theme body rules in Arabic/Hebrew/Persian views.
+
 ## [1.1.0] - 2026-12-09
 
 ### Added

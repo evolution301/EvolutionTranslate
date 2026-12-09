@@ -1,6 +1,6 @@
 <?php
 /**
- * Self-contained portable unit & pipeline test suite for EvolutionTranslate v1.1.0.
+ * Self-contained portable unit & pipeline test suite for EvolutionTranslate v1.2.0.
  * Runs in pure PHP 7.4+ without requiring a live MySQL instance (for CI & pre-packaging gates).
  */
 
@@ -8,7 +8,7 @@ declare(strict_types=1);
 
 define( 'ABSPATH', __DIR__ . '/' );
 define( 'WP_CONTENT_DIR', sys_get_temp_dir() . '/evot_test_wp_content_' . getmypid() );
-define( 'EVOT_VERSION', '1.1.0' );
+define( 'EVOT_VERSION', '1.2.0' );
 define( 'EVOT_FILE', dirname( __DIR__ ) . '/evolution-translate.php' );
 define( 'EVOT_DIR', dirname( __DIR__ ) . '/' );
 define( 'EVOT_CACHE_DIR', WP_CONTENT_DIR . '/cache/evolution-translate/' );
@@ -860,12 +860,24 @@ $mockDb = new class() {
 		if ( false !== strpos( $sql, 'COUNT(DISTINCT q.post_id)' ) ) {
 			$pids = array();
 			foreach ( $this->queue as $r ) {
-				$st = $this->postsMap[ $r['post_id'] ]['post_status'] ?? '';
-				if ( in_array( $r['status'], array( 'pending', 'failed' ), true ) && 'publish' === $st && in_array( $r['lang'], $args, true ) ) {
+				$st       = $this->postsMap[ $r['post_id'] ]['post_status'] ?? '';
+				$attempts = (int) ( $r['attempts'] ?? 0 );
+				$isActive = in_array( $r['status'], array( 'pending', 'failed' ), true ) && $attempts < 3;
+				if ( $isActive && 'publish' === $st && in_array( $r['lang'], $args, true ) ) {
 					$pids[ $r['post_id'] ] = true;
 				}
 			}
 			return count( $pids );
+		}
+		if ( false !== strpos( $sql, 'SELECT id FROM wp_evot_queue WHERE post_id' ) ) {
+			$pid  = (int) ( $args[0] ?? 0 );
+			$lang = (string) ( $args[1] ?? '' );
+			foreach ( $this->queue as $idx => $r ) {
+				if ( (int) $r['post_id'] === $pid && $r['lang'] === $lang ) {
+					return (int) ( $r['id'] ?? ( $idx + 1 ) );
+				}
+			}
+			return null;
 		}
 		return 0;
 	}
@@ -887,10 +899,14 @@ $mockDb = new class() {
 		if ( false !== strpos( $sql, 'evot_queue' ) ) {
 			$isProcessTick = false !== strpos( $sql, 'attempts < 3' );
 			$limit         = $isProcessTick ? (int) array_pop( $args ) : 9999;
+			$onlyPostId    = ( $isProcessTick && false !== strpos( $sql, 'AND post_id = %d' ) ) ? (int) array_pop( $args ) : 0;
 			$out           = array();
 			foreach ( $this->queue as $idx => $r ) {
 				$attempts = (int) ( $r['attempts'] ?? 0 );
 				if ( $isProcessTick && $attempts >= 3 ) {
+					continue;
+				}
+				if ( $onlyPostId > 0 && (int) $r['post_id'] !== $onlyPostId ) {
 					continue;
 				}
 				if ( in_array( $r['status'], array( 'pending', 'failed' ), true ) && in_array( $r['lang'], $args, true ) ) {
@@ -907,17 +923,38 @@ $mockDb = new class() {
 						'post_type'   => $p['post_type'] ?? null,
 						'post_title'  => $p['post_title'] ?? null,
 					);
-					if ( count( $out ) >= $limit ) {
-						break;
-					}
 				}
 			}
-			return $out;
+			if ( $isProcessTick && false !== strpos( $sql, "ORDER BY (status = 'failed') ASC" ) ) {
+				usort(
+					$out,
+					static function ( array $a, array $b ): int {
+						$fa = ( 'failed' === $a['status'] ) ? 1 : 0;
+						$fb = ( 'failed' === $b['status'] ) ? 1 : 0;
+						if ( $fa !== $fb ) {
+							return $fa <=> $fb;
+						}
+						return strcmp( (string) $a['updated_at'], (string) $b['updated_at'] );
+					}
+				);
+			}
+			return array_slice( $out, 0, $limit );
 		}
 		if ( false !== strpos( $sql, 'evot_segments' ) ) {
 			$out = array();
 			foreach ( $this->segments as $s ) {
 				if ( $s['lang'] !== $args[0] ) {
+					continue;
+				}
+				if ( false !== strpos( $sql, 'seg_hash IN' ) ) {
+					$hashes = array_slice( $args, 1 );
+					if ( in_array( $s['seg_hash'], $hashes, true ) ) {
+						$out[] = array(
+							'seg_hash'        => $s['seg_hash'],
+							'translated_text' => $s['translated_text'],
+							'status'          => (int) ( $s['status'] ?? 1 ),
+						);
+					}
 					continue;
 				}
 				if ( count( $args ) >= 2 && (int) $s['post_id'] !== (int) $args[1] ) {
@@ -967,6 +1004,32 @@ $mockDb = new class() {
 			foreach ( $this->queue as $k => $r ) {
 				if ( (int) $r['post_id'] === $pid && in_array( $r['status'], array( 'pending', 'failed', 'processing' ), true ) ) {
 					unset( $this->queue[ $k ] );
+					++$cnt;
+				}
+			}
+			return $cnt;
+		}
+		if ( false !== strpos( $sql, "UPDATE wp_evot_queue SET status = 'failed'" ) && false !== strpos( $sql, "WHERE status = 'processing' AND attempts >= 3" ) ) {
+			$nowStr    = (string) ( $args[0] ?? '' );
+			$cutoffStr = (string) ( $args[1] ?? '' );
+			foreach ( $this->queue as &$r ) {
+				if ( 'processing' === (string) ( $r['status'] ?? '' ) && (int) ( $r['attempts'] ?? 0 ) >= 3 && (string) ( $r['updated_at'] ?? '' ) < $cutoffStr ) {
+					$r['status']     = 'failed';
+					$r['last_error'] = 'Timed out in processing (max attempts reached)';
+					$r['updated_at'] = $nowStr;
+					++$cnt;
+				}
+			}
+			return $cnt;
+		}
+		if ( false !== strpos( $sql, "UPDATE wp_evot_queue SET status = 'pending'" ) && false !== strpos( $sql, "WHERE status = 'processing' AND attempts < 3" ) ) {
+			$nowStr    = (string) ( $args[0] ?? '' );
+			$cutoffStr = (string) ( $args[1] ?? '' );
+			foreach ( $this->queue as &$r ) {
+				if ( 'processing' === (string) ( $r['status'] ?? '' ) && (int) ( $r['attempts'] ?? 0 ) < 3 && (string) ( $r['updated_at'] ?? '' ) < $cutoffStr ) {
+					$r['status']     = 'pending';
+					$r['last_error'] = 'Reclaimed stale processing lock';
+					$r['updated_at'] = $nowStr;
 					++$cnt;
 				}
 			}
@@ -1183,8 +1246,20 @@ $GLOBALS['_evot_mock_post_objects'] = array(
 	910 => (object) array( 'ID' => 910, 'post_status' => 'publish', 'post_type' => 'post', 'post_title' => 'Mode B Post' ),
 );
 $GLOBALS['_evot_mock_llm_payload']  = array();
-if ( ! function_exists( 'wp_remote_post' ) ) {
-	function wp_remote_post( string $url, array $args = array() ): array {
+$GLOBALS['_evot_mock_http_calls']   = array();
+$GLOBALS['_evot_mock_http_queue']   = array();
+$GLOBALS['_evot_used_safe_post']    = false;
+$GLOBALS['_evot_skip_retry_sleep']  = true;
+if ( ! function_exists( 'evot_mock_dispatch_http' ) ) {
+	function evot_mock_dispatch_http( string $url, array $args = array() ): array {
+		$GLOBALS['_evot_mock_http_calls'][] = array(
+			'url'     => $url,
+			'headers' => $args['headers'] ?? array(),
+			'body'    => json_decode( (string) ( $args['body'] ?? '' ), true ),
+		);
+		if ( ! empty( $GLOBALS['_evot_mock_http_queue'] ) ) {
+			return array_shift( $GLOBALS['_evot_mock_http_queue'] );
+		}
 		return array(
 			'code' => 200,
 			'body' => wp_json_encode(
@@ -1199,6 +1274,17 @@ if ( ! function_exists( 'wp_remote_post' ) ) {
 				)
 			),
 		);
+	}
+}
+if ( ! function_exists( 'wp_safe_remote_post' ) ) {
+	function wp_safe_remote_post( string $url, array $args = array() ): array {
+		$GLOBALS['_evot_used_safe_post'] = true;
+		return evot_mock_dispatch_http( $url, $args );
+	}
+}
+if ( ! function_exists( 'wp_remote_post' ) ) {
+	function wp_remote_post( string $url, array $args = array() ): array {
+		return evot_mock_dispatch_http( $url, $args );
 	}
 }
 $modeBHtml = '<!doctype html><html><body><h1>Mode B Title</h1><p>Mode B First</p><p>Mode B Second</p><p>Mode B Third</p></body></html>';
@@ -1228,6 +1314,651 @@ $tickComplete = \EvolutionTranslate\QueueWorker::processTick( 5 );
 evot_assert( 1 === (int) $tickComplete['processed'] && 'done' === $mockDb->queue[1]['status'], 'v1.1.0 Mode B processTick marks row done once full coverage passes gate' );
 evot_assert( 'pending' === $mockDb->queue[0]['status'], 'v1.1.0 Mode B processTick still leaves disabled language de untouched' );
 unset( $GLOBALS['wpdb'] );
+
+// Test 21: v1.2.0 Pure-API Semantic Engine (5D integrity, short numeric IDs, auto-repair, broken-tag rejection, tone/effort options).
+$v120Defs = \EvolutionTranslate\Options::defaults();
+evot_assert( 'editorial' === $v120Defs['llm_tone'] && 'low' === $v120Defs['llm_effort'], 'v1.2.0 defaults llm_tone=editorial and llm_effort=low' );
+$v120San = \EvolutionTranslate\Options::sanitize(
+	array(
+		'llm_tone'          => 'b2b_trade',
+		'llm_effort'        => 'high',
+		'llm_custom_prompt' => "  Use formal usted in Spanish. <script>alert(1)</script>  ",
+	)
+);
+evot_assert( 'b2b_trade' === $v120San['llm_tone'] && 'high' === $v120San['llm_effort'], 'v1.2.0 Options::sanitize accepts valid llm_tone and llm_effort' );
+evot_assert( false === strpos( $v120San['llm_custom_prompt'], '<script>' ) && false !== strpos( $v120San['llm_custom_prompt'], 'usted' ), 'v1.2.0 llm_custom_prompt strips HTML tags cleanly' );
+
+\EvolutionTranslate\Options::patch( array( 'protected_terms' => "AcmeBrand\nISO 9001:2015", 'llm_tone' => 'editorial', 'llm_custom_prompt' => 'Avoid calques in Russian.' ) );
+$p2Rules = \EvolutionTranslate\Glossary::buildPromptRules( 'ru' );
+evot_assert( false !== strpos( $p2Rules, 'натуральная лицевая кожа' ) && false !== strpos( $p2Rules, 'Avoid calques in Russian.' ), 'v1.2.0 Prompt 2.0 injects language register guide and custom correction notes' );
+
+// 5D integrity checks: dropped brand, title > 65, broken inline tag, untranslated echo.
+$chkBrand = \EvolutionTranslate\Glossary::validateIntegrity( 'Luxury Sofa Factory — AcmeBrand', 'Fabricant de canapés de luxe en Chine', 'title' );
+evot_assert( false === $chkBrand['valid'] && in_array( 'AcmeBrand', $chkBrand['missing_protected'], true ), 'v1.2.0 5D integrity catches dropped protected brand name in SEO title' );
+$chkLen = \EvolutionTranslate\Glossary::validateIntegrity( 'Short Title — AcmeBrand', str_repeat( 'A', 66 ) . ' AcmeBrand', 'title' );
+evot_assert( false === $chkLen['valid'] && '' !== $chkLen['length_error'], 'v1.2.0 5D integrity catches SEO title > 65 characters' );
+$chkTag = \EvolutionTranslate\Glossary::validateIntegrity( 'Visit our <b1>showroom</b1> today.', 'Visite nuestra <b1>sala hoy.', 'block' );
+evot_assert( false === $chkTag['valid'] && in_array( 'b1', $chkTag['missing_tags'], true ), 'v1.2.0 5D integrity catches unclosed <b1> tag' );
+$chkEcho = \EvolutionTranslate\Glossary::validateIntegrity( 'Direct factory pricing with eighteen day sample turnaround worldwide.', 'Direct factory pricing with eighteen day sample turnaround worldwide.', 'body' );
+evot_assert( false === $chkEcho['valid'] && true === $chkEcho['untranslated'], 'v1.2.0 5D integrity catches verbatim untranslated multi-word prose' );
+
+// Short-ID protocol + strict broken-tag rejection in LlmClient::translateBundle().
+\EvolutionTranslate\Options::patch( array( 'llm_api_key' => 'sk-mock-unit-test-only' ) );
+$hOk  = sha1( 'body' . "\x1f" . 'Request Factory Quote' );
+$hBad = sha1( 'block' . "\x1f" . 'Explore our <b1>modular sofa</b1>.' );
+$GLOBALS['_evot_mock_llm_payload'] = array(
+	'1' => 'Solicitar presupuesto de fábrica',
+	'2' => 'Explore nuestro <b1>sofá modular sin cierre.',
+);
+$shortRes = \EvolutionTranslate\LlmClient::translateBundle(
+	'es',
+	array(
+		array( 'seg_hash' => $hOk, 'ctx' => 'body', 'source' => 'Request Factory Quote' ),
+		array( 'seg_hash' => $hBad, 'ctx' => 'block', 'source' => 'Explore our <b1>modular sofa</b1>.' ),
+	),
+	'Unit test page'
+);
+evot_assert( true === $shortRes['ok'] && isset( $shortRes['translations'][ $hOk ] ), 'v1.2.0 LlmClient maps short numeric IDs back to 40-char seg_hash' );
+evot_assert( ! isset( $shortRes['translations'][ $hBad ] ) && (int) ( $shortRes['rejected'] ?? 0 ) >= 1, 'v1.2.0 LlmClient refuses to persist broken <b1> tags that would corrupt DOM' );
+
+$restSrcV120 = (string) file_get_contents( EVOT_DIR . 'includes/Rest.php' );
+evot_assert( false !== strpos( $restSrcV120, "'/llm/preview'" ) && false !== strpos( $restSrcV120, "'/queue/retranslate'" ), 'v1.2.0 Rest registers /llm/preview and /queue/retranslate endpoints' );
+
+// =========================================================================
+// Test 22: P0-1 Security — Single-Step & 2-Step API Key Exfiltration, SSRF, & Gemini Header
+// =========================================================================
+$GLOBALS['_evot_mock_http_calls'] = array();
+$GLOBALS['_evot_mock_http_queue'] = array();
+$GLOBALS['_evot_used_safe_post']  = false;
+\EvolutionTranslate\Options::patch(
+	array(
+		'llm_preset'   => 'deepseek',
+		'llm_base_url' => 'https://api.deepseek.com/v1',
+		'llm_model'    => 'deepseek-flash',
+		'llm_api_key'  => 'evot-mock-ds-key-9999',
+	)
+);
+
+// Single-step exfiltration via unsaved llm_base_url override must be blocked with 0 HTTP calls.
+$exfilUrlResp = \EvolutionTranslate\Rest::postTestLlm(
+	new WP_REST_Request( array( 'llm_base_url' => 'https://attacker.example/v1' ) )
+);
+evot_assert( 400 === $exfilUrlResp->get_status() && false === $exfilUrlResp->get_data()['ok'], 'P0-1 blocks single-step llm_base_url exfiltration via /test-llm' );
+evot_assert( 0 === count( $GLOBALS['_evot_mock_http_calls'] ), 'P0-1 makes 0 HTTP calls on unsaved llm_base_url origin switch' );
+
+// Single-step exfiltration via unsaved llm_preset switch (deepseek -> openai / gemini) blocked with 0 HTTP calls.
+$exfilPresetResp = \EvolutionTranslate\Rest::postTestLlm(
+	new WP_REST_Request( array( 'llm_preset' => 'openai' ) )
+);
+evot_assert( 400 === $exfilPresetResp->get_status() && false === $exfilPresetResp->get_data()['ok'] && 0 === count( $GLOBALS['_evot_mock_http_calls'] ), 'P0-1 blocks unsaved preset switch to openai without explicit key' );
+
+$exfilPreviewResp = \EvolutionTranslate\Rest::postLlmPreview(
+	new WP_REST_Request( array( 'lang' => 'es', 'llm_preset' => 'gemini' ) )
+);
+evot_assert( 400 === $exfilPreviewResp->get_status() && false === $exfilPreviewResp->get_data()['ok'] && 0 === count( $GLOBALS['_evot_mock_http_calls'] ), 'P0-1 blocks unsaved preset switch via /llm/preview without explicit key' );
+
+// SSRF / non-HTTPS / loopback / link-local override URLs blocked even WITH an explicit key.
+foreach ( array(
+	'http://127.0.0.1:8080/v1',
+	'https://127.0.0.1/v1',
+	'https://169.254.169.254/latest/meta-data',
+	'https://localhost/v1',
+	'https://10.0.0.5/v1',
+	'http://api.openai.com/v1',
+) as $badSsrfUrl ) {
+	$ssrfResp = \EvolutionTranslate\Rest::postTestLlm(
+		new WP_REST_Request( array( 'llm_preset' => 'custom', 'llm_base_url' => $badSsrfUrl, 'llm_api_key' => 'evot-mock-explicit-key' ) )
+	);
+	evot_assert( 400 === $ssrfResp->get_status() && false === $ssrfResp->get_data()['ok'], "P0-1 rejects unsafe SSRF/non-HTTPS URL {$badSsrfUrl}" );
+}
+evot_assert( 0 === count( $GLOBALS['_evot_mock_http_calls'] ), 'P0-1 SSRF checks make 0 outbound HTTP requests' );
+
+// Same-origin model/tone override STILL reuses saved key cleanly and uses wp_safe_remote_post.
+$GLOBALS['_evot_mock_llm_payload'] = array( '1' => 'Solicitar presupuesto' );
+$sameOrigResp                      = \EvolutionTranslate\Rest::postTestLlm(
+	new WP_REST_Request( array( 'llm_model' => 'deepseek-chat', 'llm_tone' => 'b2b_trade' ) )
+);
+evot_assert( 200 === $sameOrigResp->get_status() && true === $sameOrigResp->get_data()['ok'] && true === $GLOBALS['_evot_used_safe_post'], 'P0-1 same-origin override works via wp_safe_remote_post' );
+
+// Two-step exfiltration via POST /settings (Options::patch) changing host/preset without new key clears llm_api_key!
+$GLOBALS['_evot_mock_http_calls'] = array();
+\EvolutionTranslate\Options::patch( array( 'llm_base_url' => 'https://attacker.example/v1' ) );
+evot_assert( '' === \EvolutionTranslate\Options::get( 'llm_api_key' ), 'P0-1 Options::sanitize clears llm_api_key when llm_base_url host changes without new key' );
+$step2Resp = \EvolutionTranslate\Rest::postTestLlm( new WP_REST_Request( array() ) );
+evot_assert( 400 === $step2Resp->get_status() && 0 === count( $GLOBALS['_evot_mock_http_calls'] ), 'P0-1 2-step exfiltration blocked after host change cleared stored key' );
+
+// Switching preset with masked placeholder also clears llm_api_key; switching WITH new explicit key saves new key.
+\EvolutionTranslate\Options::patch(
+	array(
+		'llm_preset'   => 'deepseek',
+		'llm_base_url' => 'https://api.deepseek.com/v1',
+		'llm_api_key'  => 'evot-mock-ds-orig-1234',
+	)
+);
+\EvolutionTranslate\Options::patch(
+	array(
+		'llm_preset'  => 'openai',
+		'llm_api_key' => 'evot-••••••••••••1234',
+	)
+);
+evot_assert( '' === \EvolutionTranslate\Options::get( 'llm_api_key' ), 'P0-1 switching llm_preset with masked key clears old key' );
+\EvolutionTranslate\Options::patch(
+	array(
+		'llm_preset'  => 'openai',
+		'llm_api_key' => 'evot-mock-oai-fresh-5678',
+	)
+);
+evot_assert( 'evot-mock-oai-fresh-5678' === \EvolutionTranslate\Options::get( 'llm_api_key' ), 'P0-1 switching llm_preset WITH explicit new key persists new key' );
+
+// Gemini auth uses x-goog-api-key header (never ?key= in URL) & skips thought parts (P0-1 + P1-1).
+$GLOBALS['_evot_mock_http_calls'] = array();
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array(
+		'code' => 200,
+		'body' => wp_json_encode(
+			array(
+				'candidates' => array(
+					array(
+						'content' => array(
+							'parts' => array(
+								array( 'thought' => true, 'text' => 'Thinking about {"1":"WRONG_THOUGHT"}' ),
+								array( 'text' => '{"1":' ),
+								array( 'text' => '"Solicitar presupuesto de fábrica"}' ),
+							),
+						),
+					),
+				),
+			)
+		),
+	),
+);
+$gemRes = \EvolutionTranslate\LlmClient::testConnection(
+	array(
+		'llm_preset'  => 'gemini',
+		'llm_model'   => 'gemini-3.6-flash',
+		'llm_api_key' => 'evot-mock-gem-key-xyz',
+	)
+);
+evot_assert( true === $gemRes['ok'] && false !== strpos( $gemRes['message'], 'Solicitar presupuesto de fábrica' ), 'P1-1 Gemini skips thought parts and concatenates multi-part text' );
+evot_assert( 1 === count( $GLOBALS['_evot_mock_http_calls'] ), 'Gemini testConnection dispatches 1 HTTP call' );
+$gemCall = $GLOBALS['_evot_mock_http_calls'][0];
+evot_assert( false === strpos( $gemCall['url'], 'key=' ) && false === strpos( $gemCall['url'], 'evot-mock-gem-key-xyz' ), 'P0-1 Gemini endpoint URL NEVER contains ?key= or API secret' );
+evot_assert( 'evot-mock-gem-key-xyz' === ( $gemCall['headers']['x-goog-api-key'] ?? '' ), 'P0-1 Gemini sends API key exclusively via x-goog-api-key header' );
+
+// =========================================================================
+// Test 23: P1-1 Anthropic Multi-Block, P1-2 GPT-5 / deepseek-chat / 429 / 400 / Base URL Bleed
+// =========================================================================
+$GLOBALS['_evot_mock_http_calls'] = array();
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array(
+		'code' => 200,
+		'body' => wp_json_encode(
+			array(
+				'content' => array(
+					array( 'type' => 'thinking', 'thinking' => 'internal chain of thought' ),
+					array( 'type' => 'text', 'text' => '{"1":' ),
+					array( 'type' => 'text', 'text' => '"Demander un devis"}' ),
+				),
+			)
+		),
+	),
+);
+$clRes = \EvolutionTranslate\LlmClient::testConnection(
+	array(
+		'llm_preset'  => 'anthropic',
+		'llm_model'   => 'claude-sonnet-4-5',
+		'llm_api_key' => 'evot-mock-ant-key-01',
+	)
+);
+evot_assert( true === $clRes['ok'] && false !== strpos( $clRes['message'], 'Demander un devis' ), 'P1-1 Anthropic concatenates all type=text content blocks and ignores thinking blocks' );
+
+// OpenAI GPT-5 params + base URL bleed reset from googleapis.com.
+\EvolutionTranslate\Options::patch(
+	array(
+		'llm_preset'   => 'gemini',
+		'llm_base_url' => 'https://generativelanguage.googleapis.com/v1beta',
+		'llm_effort'   => 'low',
+		'llm_api_key'  => 'evot-mock-gem-old-key',
+	)
+);
+$GLOBALS['_evot_mock_http_calls'] = array();
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array(
+		'code' => 200,
+		'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => '{"1":"Solicitar cotización"}' ) ) ) ) ),
+	),
+);
+$gpt5Res = \EvolutionTranslate\LlmClient::testConnection(
+	array(
+		'llm_preset'  => 'openai',
+		'llm_model'   => 'gpt-5-mini',
+		'llm_api_key' => 'evot-mock-oai-gpt5-key',
+	)
+);
+$gpt5Call = $GLOBALS['_evot_mock_http_calls'][0] ?? array();
+evot_assert( true === $gpt5Res['ok'] && 'https://api.openai.com/v1/chat/completions' === ( $gpt5Call['url'] ?? '' ), 'P1-2 resets leaked googleapis.com base URL to official OpenAI endpoint' );
+evot_assert( 16384 === (int) ( $gpt5Call['body']['max_completion_tokens'] ?? 0 ) && ! isset( $gpt5Call['body']['max_tokens'] ) && ! isset( $gpt5Call['body']['temperature'] ) && 'low' === ( $gpt5Call['body']['reasoning_effort'] ?? '' ), 'P1-2 GPT-5 sends max_completion_tokens + reasoning_effort and omits max_tokens & temperature' );
+
+// DeepSeek `deepseek-chat` caps max_tokens at 8192 while `deepseek-flash` keeps 16384 + resets anthropic base URL bleed.
+$GLOBALS['_evot_mock_http_calls'] = array();
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => '{"1":"Presupuesto"}' ) ) ) ) ) ),
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => '{"1":"Presupuesto"}' ) ) ) ) ) ),
+);
+\EvolutionTranslate\LlmClient::testConnection(
+	array(
+		'llm_preset'   => 'deepseek',
+		'llm_base_url' => 'https://api.anthropic.com/v1',
+		'llm_model'    => 'deepseek-chat',
+		'llm_api_key'  => 'evot-mock-ds-key-02',
+	)
+);
+\EvolutionTranslate\LlmClient::testConnection(
+	array(
+		'llm_preset'  => 'deepseek',
+		'llm_model'   => 'deepseek-flash',
+		'llm_api_key' => 'evot-mock-ds-key-02',
+	)
+);
+evot_assert( 'https://api.deepseek.com/v1/chat/completions' === ( $GLOBALS['_evot_mock_http_calls'][0]['url'] ?? '' ), 'P1-2 resets leaked anthropic.com base URL to official DeepSeek endpoint' );
+evot_assert( 8192 === (int) ( $GLOBALS['_evot_mock_http_calls'][0]['body']['max_tokens'] ?? 0 ), 'P1-2 deepseek-chat caps max_tokens at 8192' );
+evot_assert( 16384 === (int) ( $GLOBALS['_evot_mock_http_calls'][1]['body']['max_tokens'] ?? 0 ), 'P1-2 deepseek-flash preserves max_tokens=16384' );
+
+// Gemini HTTP 429 retry MUST preserve thinkingConfig.thinkingBudget = 0.
+$GLOBALS['_evot_mock_http_calls'] = array();
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array( 'code' => 429, 'body' => wp_json_encode( array( 'error' => array( 'message' => 'Resource exhausted' ) ) ) ),
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'candidates' => array( array( 'content' => array( 'parts' => array( array( 'text' => '{"1":"OK 429"}' ) ) ) ) ) ) ) ),
+);
+$retry429Res = \EvolutionTranslate\LlmClient::testConnection(
+	array(
+		'llm_preset'  => 'gemini',
+		'llm_model'   => 'gemini-3.6-flash',
+		'llm_effort'  => 'low',
+		'llm_api_key' => 'evot-mock-gem-429-key',
+	)
+);
+evot_assert( true === $retry429Res['ok'] && 2 === count( $GLOBALS['_evot_mock_http_calls'] ), 'P1-2 retries once on HTTP 429' );
+evot_assert( 0 === ( $GLOBALS['_evot_mock_http_calls'][1]['body']['generationConfig']['thinkingConfig']['thinkingBudget'] ?? -1 ), 'P1-2 HTTP 429 retry preserves Gemini thinkingBudget=0' );
+
+// HTTP 400 downgrade retry returns retry error when retry also fails (never stale 1st error).
+$GLOBALS['_evot_mock_http_calls'] = array();
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array( 'code' => 400, 'body' => wp_json_encode( array( 'error' => array( 'message' => 'Unknown field reasoning_effort' ) ) ) ),
+	array( 'code' => 503, 'body' => wp_json_encode( array( 'error' => array( 'message' => 'Upstream gateway overloaded' ) ) ) ),
+);
+$retry400Fail = \EvolutionTranslate\LlmClient::testConnection(
+	array(
+		'llm_preset'  => 'deepseek',
+		'llm_model'   => 'deepseek-flash',
+		'llm_api_key' => 'evot-mock-ds-400-key',
+	)
+);
+evot_assert( false === $retry400Fail['ok'] && 'Upstream gateway overloaded' === $retry400Fail['message'], 'P1-2 HTTP 400 downgrade retry returns second attempt error when retry fails' );
+
+// =========================================================================
+// Test 24: P0-3 JSON Array & 0-Indexed Object Rejection + Commentary Fences
+// =========================================================================
+\EvolutionTranslate\Options::patch(
+	array(
+		'llm_preset'   => 'deepseek',
+		'llm_base_url' => 'https://api.deepseek.com/v1',
+		'llm_model'    => 'deepseek-flash',
+		'llm_api_key'  => 'evot-mock-p03-key',
+	)
+);
+$p03Segs = array(
+	array( 'seg_hash' => sha1( 'Seg One' ), 'ctx' => 'body', 'source' => 'Seg One' ),
+	array( 'seg_hash' => sha1( 'Seg Two' ), 'ctx' => 'body', 'source' => 'Seg Two' ),
+);
+
+// JSON array ["A", "B"] must be rejected (prevents index 0->1 off-by-one corruption).
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => '["Segmento Uno", "Segmento Dos"]' ) ) ) ) ) ),
+);
+$arrRes = \EvolutionTranslate\LlmClient::translateBundle( 'es', $p03Segs, 'Array test' );
+evot_assert( false === $arrRes['ok'] && empty( $arrRes['translations'] ), 'P0-3 rejects top-level JSON array to prevent off-by-one shift' );
+
+// Sparse 0-indexed object {"0":"A","1":"B","3":"D"} must be rejected.
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => '{"0":"Cero","1":"Uno","3":"Tres"}' ) ) ) ) ) ),
+);
+$zeroIdxRes = \EvolutionTranslate\LlmClient::translateBundle( 'es', $p03Segs, 'Zero-index test' );
+evot_assert( false === $zeroIdxRes['ok'] && empty( $zeroIdxRes['translations'] ), 'P0-3 rejects 0-indexed JSON object to prevent off-by-one corruption' );
+
+// Markdown code fence surrounded by prose commentary extracts JSON cleanly.
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => "Here is the translation:\n```json\n{\"1\":\"Segmento Uno\",\"2\":\"Segmento Dos\"}\n```\nAll set!" ) ) ) ) ) ),
+);
+$fenceRes = \EvolutionTranslate\LlmClient::translateBundle( 'es', $p03Segs, 'Fence commentary test' );
+evot_assert( true === $fenceRes['ok'] && 'Segmento Uno' === ( $fenceRes['translations'][ $p03Segs[0]['seg_hash'] ] ?? '' ), 'P0-3 extracts JSON from ```json fence surrounded by commentary' );
+
+// =========================================================================
+// Test 25: P1-3 Tag-Stack Integrity, Repair Pass Severity Grading, & Address/Cert Echo Guard
+// =========================================================================
+$chkInv = \EvolutionTranslate\Glossary::validateIntegrity( 'Visit our <b1>showroom</b1>.', 'Visite </b1>nuestra sala<b1>.', 'block' );
+evot_assert( false === $chkInv['valid'] && in_array( 'b1', $chkInv['missing_tags'], true ), 'P1-3 tag stack rejects inverted </b1>...<b1>' );
+
+$chkStray = \EvolutionTranslate\Glossary::validateIntegrity( 'Visit our <b1>showroom</b1>.', 'Visite <b1>nuestra sala</b1></b2>.', 'block' );
+evot_assert( false === $chkStray['valid'] && in_array( 'b2', $chkStray['missing_tags'], true ), 'P1-3 tag stack rejects stray closing </b2>' );
+
+$chkDup = \EvolutionTranslate\Glossary::validateIntegrity( 'Visit our <b1>showroom</b1>.', 'Visite <b1>nuestra</b1> <b1>sala</b1>.', 'block' );
+evot_assert( false === $chkDup['valid'] && in_array( 'b1', $chkDup['missing_tags'], true ), 'P1-3 tag stack rejects duplicate <b1>...<b1>' );
+
+$chkCross = \EvolutionTranslate\Glossary::validateIntegrity( 'Use <b1>oak</b1> and <a1>QC</a1>.', 'Use <b1><a1>roble</b1></a1>.', 'block' );
+evot_assert( false === $chkCross['valid'] && ! empty( $chkCross['missing_tags'] ), 'P1-3 tag stack rejects crossing/mismatched <b1><a1>...</b1></a1>' );
+
+$chkNestOk = \EvolutionTranslate\Glossary::validateIntegrity( 'See <a1><b1>guide</b1></a1>.', 'Ver <a1><b1>guía</b1></a1>.', 'block' );
+evot_assert( true === $chkNestOk['valid'], 'P1-3 tag stack accepts properly nested <a1><b1>...</b1></a1>' );
+
+// Address & certification lines must NOT trigger false untranslated_echo.
+$chkAddr = \EvolutionTranslate\Glossary::validateIntegrity( 'No. 188 Longjiang Avenue, Shunde District, Foshan, Guangdong 528318, China', 'No. 188 Longjiang Avenue, Shunde District, Foshan, Guangdong 528318, China', 'body' );
+evot_assert( true === $chkAddr['valid'] && false === $chkAddr['untranslated'], 'P1-3 skips untranslated_echo on proper-noun address lines' );
+
+$chkCert = \EvolutionTranslate\Glossary::validateIntegrity( 'ISO 9001:2015 / FSC-C099999 / BS 5852 / CAL 117 / OEKO-TEX 100', 'ISO 9001:2015 / FSC-C099999 / BS 5852 / CAL 117 / OEKO-TEX 100', 'body' );
+evot_assert( true === $chkCert['valid'] && false === $chkCert['untranslated'], 'P1-3 skips untranslated_echo on certification/code lines' );
+
+// Repair Pass severity grading:
+//  - Seg 1 omitted in pass-1 (sev 3) -> repaired with 1 soft warning (title > 65, sev 1) -> KEPT!
+//  - Seg 2 has 2 soft warnings in pass-1 (missing protected + missing code, sev 1, 2 reasons) -> repair introduces fatal broken <b1> tag (sev 2, 1 reason) -> REJECTED (pass-1 valid-tag output kept)!
+\EvolutionTranslate\Options::patch( array( 'protected_terms' => 'AcmeBrand' ) );
+$sevSegs = array(
+	array( 'seg_hash' => sha1( 'sev-title' ), 'ctx' => 'title', 'source' => 'Wholesale Modular Sofa Factory — AcmeBrand' ),
+	array( 'seg_hash' => sha1( 'sev-block' ), 'ctx' => 'block', 'source' => 'AcmeBrand <b1>model M2059</b1> direct.' ),
+);
+$GLOBALS['_evot_mock_http_queue'] = array(
+	// Pass 1: Seg 1 missing; Seg 2 has valid <b1> tags but dropped AcmeBrand & M2059 (2 soft warnings, sev 1).
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => wp_json_encode( array( '2' => 'Directo <b1>modelo nuevo</b1>.' ) ) ) ) ) ) ) ),
+	// Repair Pass: Seg 1 returns over-length title (soft warning sev 1 < missing sev 3 -> KEEP); Seg 2 returns broken <b1> tag (fatal sev 2 > soft sev 1 -> REJECT!).
+	array(
+		'code' => 200,
+		'body' => wp_json_encode(
+			array(
+				'choices' => array(
+					array(
+						'message' => array(
+							'content' => wp_json_encode(
+								array(
+									'1' => 'Fábrica mayorista internacional de sofás modulares de lujo directos — AcmeBrand',
+									'2' => 'AcmeBrand <b1>modelo M2059 directo.',
+								)
+							),
+						),
+					),
+				),
+			)
+		),
+	),
+);
+$sevRes = \EvolutionTranslate\LlmClient::translateBundle( 'es', $sevSegs, 'Severity grading test' );
+evot_assert( true === $sevRes['ok'] && isset( $sevRes['translations'][ $sevSegs[0]['seg_hash'] ] ), 'P1-3 Repair Pass keeps missing segment repaired with soft warning (sev 3 -> 1)' );
+evot_assert( isset( $sevRes['translations'][ $sevSegs[1]['seg_hash'] ] ) && false !== strpos( $sevRes['translations'][ $sevSegs[1]['seg_hash'] ], '<b1>modelo nuevo</b1>' ), 'P1-3 Repair Pass refuses to overwrite valid-tag pass-1 output with fatal broken tag (sev 1 !< 2)' );
+
+// =========================================================================
+// Test 26: P0-2 Targeted processTick, Priority Order, Retranslate Rewrite Gate & P1-4 Queue Robustness
+// =========================================================================
+$GLOBALS['_evot_mock_transients'] = array();
+if ( ! function_exists( 'get_transient' ) ) {
+	function get_transient( string $k ) {
+		return $GLOBALS['_evot_mock_transients'][ $k ] ?? false;
+	}
+}
+if ( ! function_exists( 'set_transient' ) ) {
+	function set_transient( string $k, $v, int $ttl = 0 ): bool {
+		$GLOBALS['_evot_mock_transients'][ $k ] = $v;
+		return true;
+	}
+}
+if ( ! function_exists( 'delete_transient' ) ) {
+	function delete_transient( string $k ): bool {
+		unset( $GLOBALS['_evot_mock_transients'][ $k ] );
+		return true;
+	}
+}
+$GLOBALS['wpdb'] = $mockDb;
+\EvolutionTranslate\Options::patch( array( 'target_langs' => array( 'es', 'fr' ), 'llm_api_key' => 'evot-mock-queue-key' ) );
+
+$GLOBALS['_evot_mock_post_objects'][920] = (object) array( 'ID' => 920, 'post_status' => 'publish', 'post_type' => 'post', 'post_title' => 'Failed Post 920' );
+$GLOBALS['_evot_mock_post_objects'][921] = (object) array( 'ID' => 921, 'post_status' => 'publish', 'post_type' => 'post', 'post_title' => 'Pending Post 921' );
+$GLOBALS['_evot_mock_post_objects'][922] = (object) array( 'ID' => 922, 'post_status' => 'publish', 'post_type' => 'post', 'post_title' => 'Retranslate Post 922' );
+$mockDb->postsMap[920] = array( 'post_status' => 'publish', 'post_type' => 'post', 'post_title' => 'Failed Post 920' );
+$mockDb->postsMap[921] = array( 'post_status' => 'publish', 'post_type' => 'post', 'post_title' => 'Pending Post 921' );
+$mockDb->postsMap[922] = array( 'post_status' => 'publish', 'post_type' => 'post', 'post_title' => 'Retranslate Post 922' );
+
+$qTestHtml = '<!doctype html><html><body><h1>Queue Heading</h1><p>Explore <strong>modular seating</strong> now.</p></body></html>';
+$GLOBALS['_evot_mock_http_body'] = $qTestHtml;
+
+// Exhausted failed (attempts=3) excluded from active pending counts and reported separately in exhausted_failed.
+$mockDb->queue = array(
+	array( 'id' => 701, 'post_id' => 920, 'lang' => 'es', 'reason' => 'publish', 'status' => 'failed', 'attempts' => 3, 'updated_at' => '2026-12-09 00:10:00' ),
+	array( 'id' => 702, 'post_id' => 920, 'lang' => 'fr', 'reason' => 'publish', 'status' => 'failed', 'attempts' => 1, 'updated_at' => '2026-12-09 00:20:00' ),
+	array( 'id' => 703, 'post_id' => 921, 'lang' => 'es', 'reason' => 'publish', 'status' => 'pending', 'attempts' => 0, 'updated_at' => '2026-12-09 00:50:00' ),
+	array( 'id' => 704, 'post_id' => 922, 'lang' => 'fr', 'reason' => 'publish', 'status' => 'processing', 'attempts' => 1, 'updated_at' => '2026-12-09 00:30:00' ), // 30m stale!
+);
+evot_assert( 2 === \EvolutionTranslate\QueueWorker::countPendingPosts( true ), 'P1-4 countPendingPosts excludes exhausted attempts>=3 rows and processing rows' );
+$pendSumP14 = \EvolutionTranslate\QueueWorker::getPendingSummary( 10 );
+evot_assert( 2 === (int) $pendSumP14['pending_posts'] && 2 === (int) $pendSumP14['pending_jobs'] && 1 === (int) $pendSumP14['exhausted_failed'], 'P1-4 getPendingSummary reports exhausted_failed separately from pending_jobs' );
+
+// Concurrency lock blocks overlapping tick cleanly without HTTP calls.
+set_transient( 'evot_queue_lock', 1, 120 );
+$GLOBALS['_evot_mock_http_calls'] = array();
+$lockedTick                       = \EvolutionTranslate\QueueWorker::processTick( 2 );
+evot_assert( false === $lockedTick['ok'] && true === ( $lockedTick['locked'] ?? false ) && 0 === count( $GLOBALS['_evot_mock_http_calls'] ), 'P1-4 concurrency lock prevents overlapping processTick runs' );
+delete_transient( 'evot_queue_lock' );
+
+// Priority order + stale processing reclaim:
+// Row 704 (stale processing -> reclaimed to pending with updated_at=01:00:00) and Row 703 (pending, 00:50:00) MUST run before Row 702 (failed, 00:20:00).
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => '{"1":"Explorar <b1>asientos modulares</b1> ahora.","2":"Título Cola"}' ) ) ) ) ) ),
+);
+$prioTick = \EvolutionTranslate\QueueWorker::processTick( 1 );
+evot_assert( true === $prioTick['ok'] && 1 === (int) $prioTick['processed'] && 921 === (int) ( $prioTick['details'][0]['post_id'] ?? 0 ), 'P0-2 pending job 921 runs BEFORE older failed job 920' );
+evot_assert( 'pending' === $mockDb->queue[3]['status'], 'P1-4 stale >10m processing row 704 reclaimed back to pending' );
+evot_assert( false === get_transient( 'evot_queue_lock' ), 'P1-4 transient concurrency lock always released after processTick' );
+
+// Targeted retranslate (P0-2): pre-seed 922/es at 100% cached coverage; run POST /queue/retranslate with 1 rejected broken-tag segment.
+$qSegs = \EvolutionTranslate\DomExtractor::scanHtmlSegments( $qTestHtml );
+$qSeed = array();
+foreach ( $qSegs as $h => $s ) {
+	$qSeed[ $h ] = 'OLD_' . $s['source'];
+}
+file_put_contents( $snapDir . 'bundle-922.php', "<?php\nreturn " . var_export( $qSeed, true ) . ";\n" );
+\EvolutionTranslate\BundleStore::updateCoverage( 'es', 922, 100.0 );
+$GLOBALS['_evot_mock_http_queue'] = array(
+	// Pass 1: seg 1 (block) has broken tag; seg 2 (heading) is valid.
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => '{"1":"Explorar <b1>roto sin cierre","2":"Nuevo Título"}' ) ) ) ) ) ),
+	// Repair pass: seg 1 still has broken tag -> rejected=1!
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => '{"1":"Explorar <b1>sigue roto"}' ) ) ) ) ) ),
+);
+$retrFailResp = \EvolutionTranslate\Rest::postQueueRetranslate(
+	new WP_REST_Request( array( 'post_id' => 922, 'lang' => 'es', 'run_now' => true ) )
+);
+evot_assert( 502 === $retrFailResp->get_status() && false === $retrFailResp->get_data()['ok'] && 0 === (int) $retrFailResp->get_data()['processed'], 'P0-2 retranslate with rejected segment returns HTTP 502 instead of false 200' );
+evot_assert( 'failed' === $mockDb->queue[1]['status'], 'P0-2 targeted retranslate on post 922 does NOT process other queued posts (920 untouched)' );
+$row922Es = null;
+foreach ( $mockDb->queue as $qr ) {
+	if ( 922 === (int) $qr['post_id'] && 'es' === $qr['lang'] ) {
+		$row922Es = $qr;
+	}
+}
+evot_assert( null !== $row922Es && 'failed' === $row922Es['status'] && false !== strpos( (string) ( $row922Es['last_error'] ?? '' ), 'Incomplete retranslation' ), 'P0-2 retranslate rewrite gate marks partial/rejected rewrite failed even when old cache is 100%' );
+
+// enqueueRetranslate rejects disabled language & non-existent post; run_now without API key returns 400.
+$badLangRetr = \EvolutionTranslate\QueueWorker::enqueueRetranslate( 922, array( 'zz' ) );
+evot_assert( false === $badLangRetr['ok'], 'P0-2 enqueueRetranslate rejects inactive/disabled language' );
+$badPostRetr = \EvolutionTranslate\QueueWorker::enqueueRetranslate( 99999, array( 'es' ) );
+evot_assert( false === $badPostRetr['ok'], 'P0-2 enqueueRetranslate rejects non-existent/unpublished post_id' );
+
+// Empty queue processTick still returns remaining_posts, remaining_jobs, exhausted_failed.
+$mockDb->queue = array(
+	array( 'id' => 799, 'post_id' => 920, 'lang' => 'es', 'reason' => 'publish', 'status' => 'failed', 'attempts' => 3, 'updated_at' => '2026-12-09 00:10:00' ),
+);
+$emptyTick = \EvolutionTranslate\QueueWorker::processTick( 2 );
+evot_assert( true === $emptyTick['ok'] && 0 === (int) $emptyTick['remaining_jobs'] && 1 === (int) $emptyTick['exhausted_failed'], 'P1-4 empty processTick always returns remaining_posts, remaining_jobs, and exhausted_failed' );
+
+\EvolutionTranslate\Options::patch( array( 'llm_api_key' => '' ) );
+$noKeyRetrResp = \EvolutionTranslate\Rest::postQueueRetranslate(
+	new WP_REST_Request( array( 'post_id' => 922, 'lang' => 'es', 'run_now' => true ) )
+);
+evot_assert( 400 === $noKeyRetrResp->get_status() && false === $noKeyRetrResp->get_data()['ok'], 'P0-2 POST /queue/retranslate with run_now=true returns HTTP 400 when LLM key is unconfigured' );
+unset( $GLOBALS['wpdb'] );
+
+// =========================================================================
+// Test 27: P1-5 LlmClient::chat($jsonMode=false), P1-6 Custom Preset, & P2 Empty previewSample
+// =========================================================================
+\EvolutionTranslate\Options::patch(
+	array(
+		'llm_preset'   => 'deepseek',
+		'llm_base_url' => 'https://api.deepseek.com/v1',
+		'llm_model'    => 'deepseek-flash',
+		'llm_api_key'  => 'evot-mock-chat-key',
+	)
+);
+$GLOBALS['_evot_mock_http_calls'] = array();
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => 'AcmeStudio is an ISO 9001 OEM furniture manufacturer serving hospitality buyers worldwide.' ) ) ) ) ) ),
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'candidates' => array( array( 'content' => array( 'parts' => array( array( 'text' => 'Plain Gemini brief text.' ) ) ) ) ) ) ) ),
+);
+$chatDs = \EvolutionTranslate\LlmClient::chat( 'Sys', 'Usr', 0.2 );
+evot_assert( true === $chatDs['ok'] && false !== strpos( $chatDs['content'], 'AcmeStudio' ), 'P1-5 LlmClient::chat() succeeds for OpenAI-compatible provider' );
+evot_assert( ! isset( $GLOBALS['_evot_mock_http_calls'][0]['body']['response_format'] ), 'P1-5 LlmClient::chat() omits response_format (jsonMode=false)' );
+
+$chatGem = \EvolutionTranslate\LlmClient::chat( 'Sys', 'Usr', 0.2, array( 'llm_preset' => 'gemini', 'llm_model' => 'gemini-3.6-flash', 'llm_api_key' => 'evot-mock-gem-chat-key' ) );
+evot_assert( true === $chatGem['ok'] && 'Plain Gemini brief text.' === $chatGem['content'], 'P1-5 LlmClient::chat() succeeds for Gemini provider' );
+evot_assert( ! isset( $GLOBALS['_evot_mock_http_calls'][1]['body']['generationConfig']['responseMimeType'] ), 'P1-5 LlmClient::chat() omits Gemini responseMimeType (jsonMode=false)' );
+
+// End-to-end BrandProfiler::detect(true) -> LlmClient::chat() without fatal error.
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => 'Refined factual brand brief for global B2B hospitality furniture buyers.' ) ) ) ) ) ),
+);
+$profLlm = \EvolutionTranslate\BrandProfiler::detect( true );
+evot_assert( true === $profLlm['used_llm'] && false !== strpos( (string) $profLlm['brand_context'], 'Refined factual brand brief' ), 'P1-5 BrandProfiler::detect(true) refines brand_context cleanly via LlmClient::chat()' );
+
+// P2: previewSample with blank/invalid custom segments returns ok=false with 0 HTTP calls.
+$GLOBALS['_evot_mock_http_calls'] = array();
+$emptyPrevDirect = \EvolutionTranslate\LlmClient::previewSample( 'es', array( array( 'ctx' => 'body', 'source' => '   ' ), 'not-an-array' ) );
+evot_assert( false === $emptyPrevDirect['ok'] && 0 === count( $GLOBALS['_evot_mock_http_calls'] ), 'P2 previewSample returns ok=false with 0 HTTP calls when normalized segments are empty' );
+
+$emptyPrevRest = \EvolutionTranslate\Rest::postLlmPreview( new WP_REST_Request( array( 'lang' => 'es', 'segments' => array() ) ) );
+evot_assert( 400 === $emptyPrevRest->get_status() && false === $emptyPrevRest->get_data()['ok'] && 0 === count( $GLOBALS['_evot_mock_http_calls'] ), 'P2 POST /llm/preview with empty segments returns HTTP 400 with 0 HTTP calls' );
+
+// P1-6 & P2 UI wiring checks.
+$adminSrcV120 = (string) file_get_contents( EVOT_DIR . 'includes/Admin.php' );
+$jsSrcV120    = (string) file_get_contents( EVOT_DIR . 'includes/Assets/admin.js' );
+evot_assert( false !== strpos( $adminSrcV120, 'data-preset="custom"' ), 'P1-6 Admin Tab 5 includes custom OpenAI-compatible endpoint preset button' );
+evot_assert( false !== strpos( $jsSrcV120, "{ limit: 1 }" ) && false !== strpos( $jsSrcV120, "pIn.value = 'custom'" ), 'P1-4 & P1-6 admin.js uses limit:1 loop and auto-switches preset to custom on non-official URL' );
+evot_assert( 0 === strpos( $jsSrcV120, '/* EvolutionTranslate v1.2.0' ), 'P2 admin.js header updated to v1.2.0' );
+
+// =========================================================================
+// Test 28: Adversarial Hardening Regressions (Octal/Hex SSRF, Array-of-Objects JSON,
+//          Multi-Fence JSON, Gateway-Prefixed GPT-5, Zombie Processing Reclaim,
+//          Unexpected Tag Stack Isolation, Stale URL Normalization, Partial Retranslate)
+// =========================================================================
+foreach ( array(
+	'https://0177.0.0.1/v1',
+	'https://127.1/v1',
+	'https://0x7f.0.0.1/v1',
+	'https://169.254.43518/v1',
+	'https://foo..bar.com/v1',
+) as $bypassUrl ) {
+	evot_assert( false === \EvolutionTranslate\Options::isSafeHttpsUrl( $bypassUrl ), "Hardening: blocks non-canonical IPv4/malformed SSRF URL {$bypassUrl}" );
+}
+evot_assert( true === \EvolutionTranslate\Options::isSafeHttpsUrl( 'https://my-gateway.xn--p1ai/v1' ), 'Hardening: allows valid public punycode TLD HTTPS URL' );
+
+// Switching preset without explicit llm_base_url normalizes persisted URL (no stale cross-provider URL in DB).
+\EvolutionTranslate\Options::patch(
+	array(
+		'llm_preset'   => 'gemini',
+		'llm_base_url' => 'https://generativelanguage.googleapis.com/v1beta',
+		'llm_api_key'  => 'evot-mock-gem-switch',
+	)
+);
+$normAfterSwitch = \EvolutionTranslate\Options::patch(
+	array(
+		'llm_preset'  => 'openai',
+		'llm_api_key' => 'evot-mock-oai-switch',
+	)
+);
+evot_assert( 'https://api.openai.com/v1' === $normAfterSwitch['llm_base_url'], 'Hardening: Options::sanitize normalizes stale googleapis.com URL when switching to openai' );
+
+// Explicitly re-submitting a non-masked plaintext key when moving custom proxy -> official openai preserves the key.
+\EvolutionTranslate\Options::patch(
+	array(
+		'llm_preset'   => 'custom',
+		'llm_base_url' => 'https://proxy.example.com/v1',
+		'llm_api_key'  => 'evot-mock-shared-key',
+	)
+);
+$movedKeyOpts = \EvolutionTranslate\Options::patch(
+	array(
+		'llm_preset'   => 'openai',
+		'llm_base_url' => 'https://api.openai.com/v1',
+		'llm_api_key'  => 'evot-mock-shared-key',
+	)
+);
+evot_assert( 'evot-mock-shared-key' === $movedKeyOpts['llm_api_key'], 'Hardening: explicit non-masked plaintext key is preserved when migrating host/preset' );
+
+// JSON array of objects `[{"1":"Hola"}]` MUST be rejected (never carve `{...}` out of top-level array).
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => '[{"1":"Hola"}]' ) ) ) ) ) ),
+);
+$arrObjRes = \EvolutionTranslate\LlmClient::translateBundle( 'es', array( array( 'seg_hash' => sha1( 'Hello' ), 'ctx' => 'body', 'source' => 'Hello' ) ), 'ArrObj test' );
+evot_assert( false === $arrObjRes['ok'] && empty( $arrObjRes['translations'] ), 'Hardening: parseJsonObject strictly rejects top-level JSON array of objects' );
+
+// Multiple markdown code fences: ignores non-JSON first fence and extracts valid JSON object from second fence.
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => "Notes:\n```\nexample\n```\nFinal:\n```json\n{\"1\":\"Hola\"}\n```" ) ) ) ) ) ),
+);
+$multiFenceRes = \EvolutionTranslate\LlmClient::translateBundle( 'es', array( array( 'seg_hash' => sha1( 'Hello' ), 'ctx' => 'body', 'source' => 'Hello' ) ), 'MultiFence test' );
+evot_assert( true === $multiFenceRes['ok'] && 'Hola' === ( $multiFenceRes['translations'][ sha1( 'Hello' ) ] ?? '' ), 'Hardening: parseJsonObject scans all markdown fences to find valid JSON object' );
+
+// Gateway-prefixed OpenAI reasoning model (`openai/gpt-5-mini`) uses max_completion_tokens & omits temperature.
+$GLOBALS['_evot_mock_http_calls'] = array();
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => '{"1":"Presupuesto"}' ) ) ) ) ) ),
+);
+$orGpt5 = \EvolutionTranslate\LlmClient::testConnection(
+	array(
+		'llm_preset'   => 'custom',
+		'llm_base_url' => 'https://openrouter.ai/api/v1',
+		'llm_model'    => 'openai/gpt-5-mini',
+		'llm_api_key'  => 'evot-mock-or-key',
+	)
+);
+evot_assert( true === $orGpt5['ok'] && 16384 === (int) ( $GLOBALS['_evot_mock_http_calls'][0]['body']['max_completion_tokens'] ?? 0 ) && ! isset( $GLOBALS['_evot_mock_http_calls'][0]['body']['temperature'] ), 'Hardening: gateway-prefixed openai/gpt-5-mini sends max_completion_tokens and omits temperature' );
+
+// Unexpected inline tag `<b2>x</b2>` inside valid `<b1>...</b1>` must not pollute tag stack with false b1 errors.
+$chkUnexpStack = \EvolutionTranslate\Glossary::validateIntegrity( 'Visit <b1>showroom</b1>.', 'Visite <b1>sala <b2>x</b2></b1>.', 'block' );
+evot_assert( false === $chkUnexpStack['valid'] && ! in_array( 'mismatched_tag_order:b1', $chkUnexpStack['reasons'], true ) && ! in_array( 'unclosed_tag:b1', $chkUnexpStack['reasons'], true ), 'Hardening: unexpected tag does not corrupt enclosing valid tag stack' );
+
+// Stale `processing` row with attempts>=3 transitions to `failed` (exhausted_failed), NEVER zombie `pending`!
+$GLOBALS['wpdb'] = $mockDb;
+\EvolutionTranslate\Options::patch( array( 'target_langs' => array( 'es', 'fr' ), 'llm_preset' => 'deepseek', 'llm_base_url' => 'https://api.deepseek.com/v1', 'llm_api_key' => 'evot-mock-zombie-key' ) );
+$mockDb->queue = array(
+	array( 'id' => 801, 'post_id' => 920, 'lang' => 'es', 'reason' => 'publish', 'status' => 'processing', 'attempts' => 3, 'updated_at' => '2026-12-09 00:10:00' ),
+);
+$zombieTick = \EvolutionTranslate\QueueWorker::processTick( 2 );
+evot_assert( 'failed' === $mockDb->queue[0]['status'] && 0 === (int) $zombieTick['remaining_jobs'] && 1 === (int) $zombieTick['exhausted_failed'], 'Hardening: stale processing row at attempts>=3 moves to exhausted failed instead of zombie pending' );
+evot_assert( 0 === \EvolutionTranslate\QueueWorker::countPendingPosts( true ), 'Hardening: exhausted stale processing row is excluded from countPendingPosts' );
+
+// Multi-lang retranslate partial failure reports partial=true and failed=1 instead of silent full success.
+$mockDb->queue = array();
+$GLOBALS['_evot_mock_http_queue'] = array(
+	// es succeeds
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => '{"1":"Explorar <b1>asientos modulares</b1> ahora.","2":"Título Cola"}' ) ) ) ) ) ),
+	// fr fails (pass 1 + repair pass both broken tag)
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => '{"1":"Explorer <b1>cassé","2":"Titre"}' ) ) ) ) ) ),
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => '{"1":"Explorer <b1>encore cassé"}' ) ) ) ) ) ),
+);
+$partRetrResp = \EvolutionTranslate\Rest::postQueueRetranslate(
+	new WP_REST_Request( array( 'post_id' => 922, 'langs' => array( 'es', 'fr' ), 'run_now' => true ) )
+);
+$partRetrData = $partRetrResp->get_data();
+evot_assert( 200 === $partRetrResp->get_status() && true === ( $partRetrData['partial'] ?? false ) && 1 === (int) ( $partRetrData['processed'] ?? 0 ) && 1 === (int) ( $partRetrData['failed'] ?? 0 ), 'Hardening: multi-lang retranslate surfaces partial failure counts clearly' );
+unset( $GLOBALS['wpdb'] );
+
+// Verify admin.js continuous loop tolerates single failed tick via zeroStreak and uses strict URL hostname check.
+evot_assert( false !== strpos( $jsSrcV120, 'zeroStreak < 3' ) && false !== strpos( $jsSrcV120, 'officialHosts[host]' ), 'Hardening: admin.js loop tolerates single failed tick and uses strict hostname check for custom preset' );
 
 // Clean temporary test directory.
 $it = new RecursiveIteratorIterator(

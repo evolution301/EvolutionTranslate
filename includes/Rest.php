@@ -54,7 +54,7 @@ final class Rest {
 	}
 
 	/**
-	 * Register all 17 REST endpoints.
+	 * Register all 19 REST endpoints.
 	 */
 	public static function registerRoutes(): void {
 		$auth = array( __CLASS__, 'checkAuth' );
@@ -193,6 +193,26 @@ final class Rest {
 				'methods'             => 'POST',
 				'permission_callback' => $auth,
 				'callback'            => array( __CLASS__, 'postQueueRun' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/queue/retranslate',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'postQueueRetranslate' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/llm/preview',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'postLlmPreview' ),
 			)
 		);
 
@@ -678,14 +698,15 @@ final class Rest {
 		$summary = QueueWorker::getPendingSummary( $limit );
 		return new \WP_REST_Response(
 			array(
-				'ok'            => true,
-				'site_url'      => home_url( '/' ),
-				'source_lang'   => Router::sourceLang(),
-				'target_langs'  => Options::targetLangs(),
-				'pending_posts' => (int) $summary['pending_posts'],
-				'pending_jobs'  => (int) $summary['pending_jobs'],
-				'digest_hash'   => (string) $summary['digest_hash'],
-				'items'         => $summary['items'],
+				'ok'               => true,
+				'site_url'         => home_url( '/' ),
+				'source_lang'      => Router::sourceLang(),
+				'target_langs'     => Options::targetLangs(),
+				'pending_posts'    => (int) $summary['pending_posts'],
+				'pending_jobs'     => (int) $summary['pending_jobs'],
+				'exhausted_failed' => (int) ( $summary['exhausted_failed'] ?? 0 ),
+				'digest_hash'      => (string) $summary['digest_hash'],
+				'items'            => $summary['items'],
 			),
 			200
 		);
@@ -737,6 +758,166 @@ final class Rest {
 		$limit = isset( $data['limit'] ) ? max( 1, min( 10, (int) $data['limit'] ) ) : (int) Options::get( 'queue_batch_size', 2 );
 		$res   = QueueWorker::processTick( $limit );
 		return new \WP_REST_Response( $res, 200 );
+	}
+
+	/**
+	 * 12b) POST `/queue/retranslate`: Queue or immediately run semantic re-translation under updated style rules.
+	 */
+	public static function postQueueRetranslate( \WP_REST_Request $request ): \WP_REST_Response {
+		$data          = (array) $request->get_json_params();
+		$postId        = isset( $data['post_id'] ) ? (int) $data['post_id'] : 0;
+		$langs         = isset( $data['langs'] ) && is_array( $data['langs'] ) ? $data['langs'] : ( ! empty( $data['lang'] ) ? array( (string) $data['lang'] ) : array() );
+		$includeLocked = ! empty( $data['include_locked'] );
+		$runNow        = ! empty( $data['run_now'] );
+
+		if ( $runNow && ! LlmClient::isConfigured() ) {
+			return new \WP_REST_Response(
+				array(
+					'ok'        => false,
+					'enqueued'  => 0,
+					'processed' => 0,
+					'message'   => '未配置 LLM API Key，无法立即执行重翻（请先填写 API Key，或取消 run_now 仅入队等待接管）。',
+				),
+				400
+			);
+		}
+
+		$res = QueueWorker::enqueueRetranslate( $postId, $langs, $includeLocked );
+		if ( empty( $res['ok'] ) ) {
+			return new \WP_REST_Response( $res, 400 );
+		}
+
+		if ( $runNow ) {
+			if ( 0 === (int) ( $res['enqueued'] ?? 0 ) ) {
+				$res['processed'] = 0;
+				$res['details']   = array();
+				$res['message']   = '未发现可重翻的已发布内容（入队 0 项）。';
+				return new \WP_REST_Response( $res, 200 );
+			}
+			$targetLangs      = ! empty( $res['langs'] ) && is_array( $res['langs'] ) ? $res['langs'] : Options::targetLangs();
+			$tickLimit        = max( 1, count( $targetLangs ) );
+			$tick             = QueueWorker::processTick( $tickLimit, $postId, $targetLangs );
+			$res['tick']      = $tick;
+			$res['processed'] = (int) ( $tick['processed'] ?? 0 );
+			$res['details']   = $tick['details'] ?? array();
+
+			$detailErr   = '';
+			$failedCount = 0;
+			foreach ( (array) ( $tick['details'] ?? array() ) as $d ) {
+				if ( is_array( $d ) && ! empty( $d['error'] ) ) {
+					++$failedCount;
+					if ( '' === $detailErr ) {
+						$detailErr = (string) $d['error'];
+					}
+				}
+			}
+			if ( $failedCount > 0 ) {
+				$res['failed'] = $failedCount;
+			}
+
+			if ( ! empty( $tick['ok'] ) && $res['processed'] > 0 ) {
+				$res['ok'] = true;
+				if ( $failedCount > 0 ) {
+					$res['partial'] = true;
+					$res['message'] = sprintf( '部分重翻完成：成功 %d 项，失败 %d 项（%s）。', $res['processed'], $failedCount, $detailErr );
+				} else {
+					$res['message'] = $postId > 0
+						? sprintf( '已完成本页 AI 语义重翻（更新 %d 项，已自动刷新缓存）。', $res['processed'] )
+						: sprintf( '已启动全站重翻并完成首批 %d 项（剩余待译 %d 项，后台将持续推进）。', $res['processed'], (int) ( $tick['remaining_jobs'] ?? 0 ) );
+				}
+				return new \WP_REST_Response( $res, 200 );
+			}
+
+			$res['ok'] = false;
+			if ( ! empty( $tick['locked'] ) ) {
+				$res['locked'] = true;
+			}
+			$errMsg         = '' !== $detailErr ? $detailErr : (string) ( $tick['message'] ?? '重翻执行失败（0 项成功）' );
+			$res['error']   = $errMsg;
+			$res['message'] = '重翻未完成：' . $errMsg;
+			return new \WP_REST_Response( $res, '' !== $detailErr ? 502 : 400 );
+		}
+
+		return new \WP_REST_Response( $res, 200 );
+	}
+
+	/**
+	 * 12c) POST `/llm/preview`: Live semantic translation quality sandbox (accepts unsaved UI overrides).
+	 */
+	public static function postLlmPreview( \WP_REST_Request $request ): \WP_REST_Response {
+		$data      = (array) $request->get_json_params();
+		$lang      = sanitize_key( (string) ( $data['lang'] ?? '' ) );
+		$postId    = isset( $data['post_id'] ) ? (int) $data['post_id'] : 0;
+		$overrides = self::extractLlmOverrides( $data );
+		$segments  = array();
+
+		if ( array_key_exists( 'segments', $data ) ) {
+			if ( ! is_array( $data['segments'] ) || empty( $data['segments'] ) ) {
+				return new \WP_REST_Response(
+					array(
+						'ok'         => false,
+						'lang'       => $lang,
+						'message'    => '请提供至少一段非空的源文本用于试翻预览。',
+						'latency_ms' => 0.0,
+					),
+					400
+				);
+			}
+			$segments = $data['segments'];
+		} elseif ( $postId > 0 ) {
+			$bundle = DomExtractor::extractBundle( $postId, '', array( '' !== $lang ? $lang : 'es' ) );
+			$picked = array();
+			foreach ( (array) ( $bundle['segments'] ?? array() ) as $seg ) {
+				if ( in_array( $seg['ctx'], array( 'title', 'meta_desc', 'block', 'body' ), true ) ) {
+					$picked[] = $seg;
+					if ( count( $picked ) >= 4 ) {
+						break;
+					}
+				}
+			}
+			$segments = $picked;
+		}
+
+		$res = LlmClient::previewSample( $lang, $segments, $overrides );
+		return new \WP_REST_Response( $res, ! empty( $res['ok'] ) ? 200 : 400 );
+	}
+
+	/**
+	 * Safely parse optional unsaved LLM tuning parameters sent from Admin preview/test controls.
+	 *
+	 * @param array<string,mixed> $data JSON request payload.
+	 * @return array<string,mixed>
+	 */
+	private static function extractLlmOverrides( array $data ): array {
+		$ov = array();
+		if ( ! empty( $data['llm_preset'] ) && in_array( (string) $data['llm_preset'], array( 'deepseek', 'openai', 'gemini', 'anthropic', 'custom' ), true ) ) {
+			$ov['llm_preset'] = (string) $data['llm_preset'];
+		}
+		if ( isset( $data['llm_base_url'] ) && is_string( $data['llm_base_url'] ) && '' !== trim( $data['llm_base_url'] ) ) {
+			// Preserve raw non-empty URL so LlmClient explicitly rejects unsafe schemes/private hosts instead of silently falling back.
+			$rawU               = trim( $data['llm_base_url'] );
+			$sanU               = esc_url_raw( $rawU, array( 'https', 'http' ) );
+			$ov['llm_base_url'] = rtrim( '' !== $sanU ? $sanU : $rawU, '/' );
+		}
+		if ( ! empty( $data['llm_model'] ) && is_string( $data['llm_model'] ) ) {
+			$ov['llm_model'] = preg_replace( '/[^a-zA-Z0-9._:\-\/]/', '', trim( $data['llm_model'] ) );
+		}
+		if ( ! empty( $data['llm_api_key'] ) && is_string( $data['llm_api_key'] ) ) {
+			$k = trim( $data['llm_api_key'] );
+			if ( '' !== $k && false === strpos( $k, '•' ) && false === strpos( $k, '***' ) ) {
+				$ov['llm_api_key'] = sanitize_text_field( $k );
+			}
+		}
+		if ( ! empty( $data['llm_tone'] ) && in_array( (string) $data['llm_tone'], array( 'editorial', 'b2b_trade', 'conversion', 'literal' ), true ) ) {
+			$ov['llm_tone'] = (string) $data['llm_tone'];
+		}
+		if ( ! empty( $data['llm_effort'] ) && in_array( (string) $data['llm_effort'], array( 'low', 'high' ), true ) ) {
+			$ov['llm_effort'] = (string) $data['llm_effort'];
+		}
+		if ( array_key_exists( 'llm_custom_prompt', $data ) && is_string( $data['llm_custom_prompt'] ) ) {
+			$ov['llm_custom_prompt'] = mb_substr( trim( wp_strip_all_tags( $data['llm_custom_prompt'] ) ), 0, 1200, 'UTF-8' );
+		}
+		return $ov;
 	}
 
 	/**
@@ -807,10 +988,12 @@ final class Rest {
 	}
 
 	/**
-	 * 15) POST `/test-llm`: Live LLM connectivity check from Admin console.
+	 * 15) POST `/test-llm`: Live LLM connectivity check from Admin console (supports unsaved UI overrides).
 	 */
-	public static function postTestLlm(): \WP_REST_Response {
-		return new \WP_REST_Response( LlmClient::testConnection(), 200 );
+	public static function postTestLlm( \WP_REST_Request $request ): \WP_REST_Response {
+		$data = (array) $request->get_json_params();
+		$res  = LlmClient::testConnection( self::extractLlmOverrides( $data ) );
+		return new \WP_REST_Response( $res, ! empty( $res['ok'] ) ? 200 : 400 );
 	}
 
 	/**

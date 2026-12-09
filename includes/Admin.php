@@ -627,6 +627,7 @@ final class Admin {
 								</div>
 								<div class="evos-rail-block">
 									<button type="button" class="evos-btn evos-btn--pri evos-w-full" id="evotBtnSaveStudio" disabled>保存整页并刷缓存</button>
+									<button type="button" class="evos-btn evos-btn--sec evos-w-full evos-mt-8" id="evotBtnRetranslatePage" disabled>AI 按当前规则重翻本页</button>
 									<a href="#" target="_blank" rel="noopener" id="evotStudioPreviewLink" class="evos-btn evos-btn--sec evos-w-full evos-mt-8" style="justify-content:center;text-decoration:none;">新窗口预览外语页 &nearr;</a>
 								</div>
 							</aside>
@@ -1013,21 +1014,23 @@ final class Admin {
 									<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_tab_fields][]" value="auto_translate_posts" />
 
 									<div class="evos-card__head">
-										<h2>模式 B · 每日新文章无人值守自动引擎</h2>
+										<h2>模式 B · 纯 API 全站托管 &amp; 语义自动引擎</h2>
 										<label class="evos-toggle">
 											<input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[auto_translate_posts]" value="1" <?php checked( 1, (int) $opts['auto_translate_posts'] ); ?> />
 											<span>发文自动入队</span>
 										</label>
 									</div>
-									<p class="evos-hint">提示：「发文自动入队」同时驱动左侧模式 A 的 <code>/queue/pending</code> 变更检测与未翻译邮件提醒；不填下方 API Key 时仅记账入队，不产生任何 API 费用。</p>
+									<p class="evos-hint">不想用外部 AI 工具？直接填下方 API Key 即可从头到尾由 API 自动精翻全站存量页面 + 以后每篇新文章/改页自动补翻；提示：「发文自动入队」同时驱动左侧模式 A 的变更检测。</p>
 
 									<div class="evos-field">
 										<label class="evos-lbl">一键填充服务商接口预设（模型 ID 可随时手填最新版）</label>
 										<div class="evos-preset-bar" id="evotLlmPresets">
 											<button type="button" class="evos-btn evos-btn--sec" data-preset="deepseek" data-url="https://api.deepseek.com/v1" data-model="deepseek-flash">DeepSeek</button>
-											<button type="button" class="evos-btn evos-btn--sec" data-preset="gemini" data-url="https://generativelanguage.googleapis.com/v1beta" data-model="gemini-2.5-flash">Google Gemini</button>
+											<button type="button" class="evos-btn evos-btn--sec" data-preset="gemini" data-url="https://generativelanguage.googleapis.com/v1beta" data-model="gemini-3.6-flash">Gemini Flash</button>
+											<button type="button" class="evos-btn evos-btn--sec" data-preset="gemini" data-url="https://generativelanguage.googleapis.com/v1beta" data-model="gemini-3.5-flash-lite">Gemini Lite (超省钱)</button>
 											<button type="button" class="evos-btn evos-btn--sec" data-preset="openai" data-url="https://api.openai.com/v1" data-model="gpt-5-mini">OpenAI</button>
-											<button type="button" class="evos-btn evos-btn--sec" data-preset="anthropic" data-url="https://api.anthropic.com/v1" data-model="claude-sonnet-4-5">Anthropic Claude</button>
+											<button type="button" class="evos-btn evos-btn--sec" data-preset="anthropic" data-url="https://api.anthropic.com/v1" data-model="claude-sonnet-4-5">Claude</button>
+											<button type="button" class="evos-btn evos-btn--sec" data-preset="custom" data-url="" data-model="">自定义兼容接口</button>
 										</div>
 										<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[llm_preset]" id="evotLlmPresetInput" value="<?php echo esc_attr( (string) $opts['llm_preset'] ); ?>" />
 									</div>
@@ -1046,12 +1049,36 @@ final class Admin {
 									<div class="evos-grid-2 evos-mt-10">
 										<div class="evos-field">
 											<label class="evos-lbl">API Key（已保存密钥自动掩码保护）</label>
-											<input type="password" name="<?php echo esc_attr( Options::OPT ); ?>[llm_api_key]" value="<?php echo ! empty( $opts['llm_api_key'] ) ? 'sk-••••••••••••••••' : ''; ?>" placeholder="sk-..." class="evos-input evos-mono" autocomplete="new-password" />
+											<input type="password" name="<?php echo esc_attr( Options::OPT ); ?>[llm_api_key]" id="evotLlmApiKeyInput" value="<?php echo ! empty( $opts['llm_api_key'] ) ? 'sk-••••••••••••••••' : ''; ?>" placeholder="sk-... / AQ..." class="evos-input evos-mono" autocomplete="new-password" />
 										</div>
 										<div class="evos-field">
 											<label class="evos-lbl">每次 Cron 推进篇数</label>
 											<input type="number" min="1" max="10" name="<?php echo esc_attr( Options::OPT ); ?>[queue_batch_size]" value="<?php echo (int) $opts['queue_batch_size']; ?>" class="evos-input evos-mono" />
 										</div>
+									</div>
+
+									<div class="evos-grid-2 evos-mt-10">
+										<div class="evos-field">
+											<label class="evos-lbl">语义翻译风格语气（效果不满意可随时切换调校）</label>
+											<select name="<?php echo esc_attr( Options::OPT ); ?>[llm_tone]" id="evotLlmToneSelect" class="evos-select">
+												<option value="editorial" <?php selected( 'editorial', (string) ( $opts['llm_tone'] ?? 'editorial' ) ); ?>>高定品牌克制风（推荐 · 短句利落去翻译腔）</option>
+												<option value="b2b_trade" <?php selected( 'b2b_trade', (string) ( $opts['llm_tone'] ?? 'editorial' ) ); ?>>外贸工程 / 批发贸易风（强参数认证与询盘）</option>
+												<option value="conversion" <?php selected( 'conversion', (string) ( $opts['llm_tone'] ?? 'editorial' ) ); ?>>B2C 品牌种草转化风（强场景感染力与 CTA）</option>
+												<option value="literal" <?php selected( 'literal', (string) ( $opts['llm_tone'] ?? 'editorial' ) ); ?>>严谨直译风（适合合规条款与技术手册）</option>
+											</select>
+										</div>
+										<div class="evos-field">
+											<label class="evos-lbl">推理速度与成本档位</label>
+											<select name="<?php echo esc_attr( Options::OPT ); ?>[llm_effort]" id="evotLlmEffortSelect" class="evos-select">
+												<option value="low" <?php selected( 'low', (string) ( $opts['llm_effort'] ?? 'low' ) ); ?>>极速省钱（推荐 · 降思考开销提速 3–10 倍）</option>
+												<option value="high" <?php selected( 'high', (string) ( $opts['llm_effort'] ?? 'low' ) ); ?>>深度精翻（核心首页 / 长文案高阶润色）</option>
+											</select>
+										</div>
+									</div>
+
+									<div class="evos-field evos-mt-10">
+										<label class="evos-lbl">自定义翻译纠偏备注（可选 · 发现直译腔或敬称/术语不满意时直接写这里）</label>
+										<textarea name="<?php echo esc_attr( Options::OPT ); ?>[llm_custom_prompt]" id="evotLlmCustomPrompt" rows="2" class="evos-input" placeholder="例：西语一律用 usted 尊称；full-grain leather 俄语固定译为 натуральная лицевая кожа；避免夸张营销词"><?php echo esc_textarea( (string) ( $opts['llm_custom_prompt'] ?? '' ) ); ?></textarea>
 									</div>
 
 									<?php
@@ -1077,12 +1104,28 @@ final class Admin {
 										</div>
 									</div>
 
-									<div class="evos-btn-row evos-mt-14">
+									<div class="evos-btn-row evos-mt-14" style="flex-wrap:wrap;">
 										<button type="submit" class="evos-btn evos-btn--pri">保存自动翻译引擎配置</button>
 										<button type="button" class="evos-btn evos-btn--sec" id="evotBtnTestLlm">测试 API 连通性</button>
-										<button type="button" class="evos-btn evos-btn--sec" id="evotBtnEnqueueBackfill">一键存量未满 95% 入队</button>
+										<button type="button" class="evos-btn evos-btn--sec" id="evotBtnEnqueueBackfill">① 一键存量未满 95% 入队</button>
+										<button type="button" class="evos-btn evos-btn--sec" id="evotBtnRunQueueLoop">② 连续推进直到翻完</button>
 									</div>
-									<p class="evos-hint evos-mt-8" style="margin-bottom:0;">纯 API 模式下，勾好上方类型并点「一键存量未满 95% 入队」，即可自动跳过已完稿页面、将未翻完的存量页面/文章/产品送入异步队列，零重复计费。</p>
+									<div id="evotBatchProgressBox" style="display:none;margin-top:10px;padding:10px 12px;border:1px solid var(--evos-border);border-radius:8px;background:var(--evos-page);font-size:12.5px;"></div>
+									<p class="evos-hint evos-mt-8">纯 API 全站托管流程：选好模型与语气 → 下方试翻预览满意后保存 → 点「① 一键存量入队」→ 点「② 连续推进直到翻完」（支持随时暂停，后续新文章/改页全自动静默补翻）。</p>
+
+									<div class="evos-divider"></div>
+									<div class="evos-card__head">
+										<h2>实时语义质量试翻沙箱（不满意立刻改风格再试）</h2>
+										<div style="display:inline-flex;align-items:center;gap:8px;">
+											<select id="evotPreviewLang" class="evos-select" style="width:auto;min-width:92px;padding:4px 8px;">
+												<?php foreach ( ( $targets ? $targets : array( 'es', 'fr', 'ar', 'ru' ) ) as $plc ) : ?>
+													<option value="<?php echo esc_attr( $plc ); ?>"><?php echo esc_html( strtoupper( $plc ) ); ?></option>
+												<?php endforeach; ?>
+											</select>
+											<button type="button" class="evos-btn evos-btn--sec" id="evotBtnPreviewLlm">按当前规则试翻 4 段</button>
+										</div>
+									</div>
+									<div id="evotLlmPreviewOut" class="evos-mt-8" style="display:none;"></div>
 								</form>
 							</div>
 						</div>

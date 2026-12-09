@@ -1,4 +1,4 @@
-/* EvolutionTranslate v1.1.0 — VI 2.0 Admin Console Controller (Zero external deps) */
+/* EvolutionTranslate v1.2.0 — VI 2.0 Admin Console Controller (Zero external deps) */
 (function () {
   'use strict';
 
@@ -165,9 +165,11 @@
   function loadInspector(postId, lang) {
     var bodyEl = document.getElementById('evotStudioEditorBody');
     var saveBtn = document.getElementById('evotBtnSaveStudio');
+    var retrBtn = document.getElementById('evotBtnRetranslatePage');
     if (!bodyEl) return;
     bodyEl.innerHTML = '<div class="evos-empty">正在提取整页语义结构与 &lt;b1&gt;/&lt;a1&gt; 块级占位符...</div>';
     if (saveBtn) saveBtn.disabled = true;
+    if (retrBtn) retrBtn.disabled = true;
 
     api('/inspector?post_id=' + postId + '&lang=' + encodeURIComponent(lang)).then(function (res) {
       if (!res || !res.ok) {
@@ -176,7 +178,10 @@
       }
       state.inspector = res;
       if (saveBtn) saveBtn.disabled = false;
+      if (retrBtn) retrBtn.disabled = false;
       renderInspectorView();
+    }).catch(function () {
+      bodyEl.innerHTML = '<div class="evos-empty">提取请求超时或网络异常，请重试。</div>';
     });
   }
 
@@ -277,6 +282,9 @@
         } else {
           toast('保存失败');
         }
+      }).catch(function () {
+        if (btn) btn.disabled = false;
+        toast('保存请求失败，请检查网络或刷新重试');
       });
       return;
     }
@@ -307,6 +315,9 @@
       } else {
         toast('保存失败');
       }
+    }).catch(function () {
+      if (btn) btn.disabled = false;
+      toast('保存请求超时或失败，请检查网络后重试');
     });
   }
 
@@ -341,6 +352,29 @@
     });
 
     var editorBody = document.getElementById('evotStudioEditorBody');
+    var retrBtn = document.getElementById('evotBtnRetranslatePage');
+    if (retrBtn) {
+      retrBtn.addEventListener('click', function () {
+        if (!state.curPostId) return;
+        retrBtn.disabled = true;
+        toast('正在调用 AI 按当前风格与术语表重翻本页（已保护人工锁定译文）...');
+        api('/queue/retranslate', 'POST', {
+          post_id: state.curPostId,
+          lang: state.curLang,
+          include_locked: false,
+          run_now: true
+        }).then(function (res) {
+          retrBtn.disabled = false;
+          toast((res && res.message) ? res.message : '重翻请求已执行');
+          if (res && res.ok) {
+            loadStudioPages(document.getElementById('evotStudioSearch') ? document.getElementById('evotStudioSearch').value : '');
+          }
+        }).catch(function () {
+          retrBtn.disabled = false;
+          toast('重翻请求超时或失败，请检查 API 连通性。');
+        });
+      });
+    }
     if (editorBody) {
       editorBody.addEventListener('input', function (e) {
         var ta = e.target;
@@ -536,7 +570,12 @@
           if (res && res.ok) {
             toast('已扫描 ' + res.scanned + ' 页并刷新全部编译快照！');
             setTimeout(function () { window.location.reload(); }, 900);
+          } else {
+            toast('扫描或编译失败');
           }
+        }).catch(function () {
+          btnScan.disabled = false;
+          toast('扫描编译请求超时或失败，请稍后重试');
         });
       });
     }
@@ -547,7 +586,14 @@
         btnRunQ.disabled = true;
         api('/queue/run', 'POST', { limit: 3 }).then(function (res) {
           btnRunQ.disabled = false;
+          var badge = document.getElementById('evotQueueBadge');
+          if (badge && res && typeof res.remaining_jobs === 'number') {
+            badge.textContent = String(res.remaining_jobs);
+          }
           toast((res && res.message) ? res.message : '队列执行完毕');
+        }).catch(function () {
+          btnRunQ.disabled = false;
+          toast('队列推进请求超时或网络中断，请稍后重试');
         });
       });
     }
@@ -647,15 +693,77 @@
     }
 
     var presetBox = document.getElementById('evotLlmPresets');
+    var urlInputEl = document.getElementById('evotLlmUrlInput');
     if (presetBox) {
       presetBox.addEventListener('click', function (e) {
         var b = e.target.closest('[data-preset]');
         if (!b) return;
-        document.getElementById('evotLlmPresetInput').value = b.getAttribute('data-preset');
-        document.getElementById('evotLlmUrlInput').value = b.getAttribute('data-url');
-        document.getElementById('evotLlmModelInput').value = b.getAttribute('data-model');
-        toast('已切换预设：' + b.textContent + '（记得点击保存）');
+        var pVal = b.getAttribute('data-preset') || 'deepseek';
+        var uVal = b.getAttribute('data-url') || '';
+        var mVal = b.getAttribute('data-model') || '';
+        var pIn = document.getElementById('evotLlmPresetInput');
+        var mIn = document.getElementById('evotLlmModelInput');
+        if (pIn) pIn.value = pVal;
+        if (pVal === 'custom') {
+          if (urlInputEl) {
+            var curU = (urlInputEl.value || '').trim().toLowerCase();
+            if (curU.indexOf('api.deepseek.com') !== -1 || curU.indexOf('api.openai.com') !== -1 || curU.indexOf('generativelanguage.googleapis.com') !== -1 || curU.indexOf('api.anthropic.com') !== -1) {
+              urlInputEl.value = '';
+            }
+            urlInputEl.placeholder = 'https://your-openai-compatible-host/v1';
+            urlInputEl.focus();
+          }
+          toast('已切换自定义 OpenAI 兼容接口，请填写 Base URL、模型名与对应 API Key 后保存');
+          return;
+        }
+        if (urlInputEl) urlInputEl.value = uVal;
+        if (mIn) mIn.value = mVal;
+        toast('已切换预设：' + b.textContent + '（更换服务商需重填对应 API Key 并保存）');
       });
+    }
+    if (urlInputEl) {
+      var officialHosts = {
+        'api.deepseek.com': true,
+        'api.openai.com': true,
+        'generativelanguage.googleapis.com': true,
+        'api.anthropic.com': true
+      };
+      var syncPresetFromUrl = function () {
+        var pIn = document.getElementById('evotLlmPresetInput');
+        if (!pIn) return;
+        var raw = (urlInputEl.value || '').trim();
+        if (!raw) return;
+        var host = '';
+        try {
+          host = (new URL(raw)).hostname.toLowerCase();
+        } catch (e) {
+          host = '';
+        }
+        if (!host || !officialHosts[host]) {
+          pIn.value = 'custom';
+        }
+      };
+      urlInputEl.addEventListener('input', syncPresetFromUrl);
+      urlInputEl.addEventListener('change', syncPresetFromUrl);
+    }
+
+    function collectLlmFormOverrides() {
+      var ov = {};
+      var pEl = document.getElementById('evotLlmPresetInput');
+      var uEl = document.getElementById('evotLlmUrlInput');
+      var mEl = document.getElementById('evotLlmModelInput');
+      var kEl = document.getElementById('evotLlmApiKeyInput');
+      var tEl = document.getElementById('evotLlmToneSelect');
+      var eEl = document.getElementById('evotLlmEffortSelect');
+      var cEl = document.getElementById('evotLlmCustomPrompt');
+      if (pEl && pEl.value) ov.llm_preset = pEl.value.trim();
+      if (uEl && uEl.value) ov.llm_base_url = uEl.value.trim();
+      if (mEl && mEl.value) ov.llm_model = mEl.value.trim();
+      if (kEl && kEl.value && kEl.value.indexOf('•') === -1 && kEl.value.indexOf('***') === -1) ov.llm_api_key = kEl.value.trim();
+      if (tEl && tEl.value) ov.llm_tone = tEl.value;
+      if (eEl && eEl.value) ov.llm_effort = eEl.value;
+      if (cEl) ov.llm_custom_prompt = cEl.value.trim();
+      return ov;
     }
 
     var btnTest = document.getElementById('evotBtnTestLlm');
@@ -663,10 +771,128 @@
       btnTest.addEventListener('click', function () {
         btnTest.disabled = true;
         toast('正在测试大模型 API 连通性...');
-        api('/test-llm', 'POST', {}).then(function (res) {
+        api('/test-llm', 'POST', collectLlmFormOverrides()).then(function (res) {
           btnTest.disabled = false;
           toast((res && res.message) ? res.message : '测试结束');
+        }).catch(function () {
+          btnTest.disabled = false;
+          toast('测试请求失败，请检查网络或服务商地址。');
         });
+      });
+    }
+
+    var btnPreview = document.getElementById('evotBtnPreviewLlm');
+    if (btnPreview) {
+      btnPreview.addEventListener('click', function () {
+        var langSel = document.getElementById('evotPreviewLang');
+        var outBox = document.getElementById('evotLlmPreviewOut');
+        var payload = collectLlmFormOverrides();
+        payload.lang = langSel ? langSel.value : 'es';
+        btnPreview.disabled = true;
+        toast('正在调用真实 API 按当前风格试翻 4 段语义样本...');
+        api('/llm/preview', 'POST', payload).then(function (res) {
+          btnPreview.disabled = false;
+          toast((res && res.message) ? res.message : '试翻完成');
+          if (!outBox) return;
+          outBox.style.display = 'block';
+          if (!res || !res.ok || !res.rows) {
+            outBox.innerHTML = '<div style="padding:10px;border:1px solid #FECDD3;background:#FFF1F2;border-radius:8px;font-size:12.5px;color:#9F1239;">' + esc((res && res.message) ? res.message : '试翻失败') + '</div>';
+            return;
+          }
+          outBox.innerHTML = '<div style="border:1px solid var(--evos-border);border-radius:8px;overflow:hidden;font-size:12.5px;">'
+            + '<div style="padding:7px 10px;background:var(--evos-page);border-bottom:1px solid var(--evos-border);font-weight:600;">' + esc(res.message) + '</div>'
+            + res.rows.map(function (r) {
+              var badge = r.valid
+                ? '<span style="color:#0284C7;font-weight:600;">✓ 5维质检通过 (' + r.char_len + '字)</span>'
+                : '<span style="color:#D97706;font-weight:600;">⚠ ' + esc((r.issues || []).join(', ')) + '</span>';
+              return '<div style="padding:9px 10px;border-bottom:1px solid var(--evos-border);background:#FFF;">'
+                + '<div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:4px;"><code style="font-size:11px;text-transform:uppercase;">' + esc(r.ctx) + '</code>' + badge + '</div>'
+                + '<div style="color:#71717A;margin-bottom:4px;">' + esc(r.source) + '</div>'
+                + '<div style="color:#09090B;font-weight:500;">' + esc(r.translated || '(未返回)') + '</div>'
+                + '</div>';
+            }).join('')
+            + '</div>';
+        }).catch(function () {
+          btnPreview.disabled = false;
+          toast('试翻请求失败，请检查网络或 API Key。');
+        });
+      });
+    }
+
+    var loopRunning = false;
+    var btnLoop = document.getElementById('evotBtnRunQueueLoop');
+    if (btnLoop) {
+      btnLoop.addEventListener('click', function () {
+        var box = document.getElementById('evotBatchProgressBox');
+        if (loopRunning) {
+          loopRunning = false;
+          btnLoop.textContent = '② 连续推进直到翻完';
+          toast('已请求暂停，当前批次结束后停止。');
+          return;
+        }
+        loopRunning = true;
+        btnLoop.textContent = '暂停连续推进';
+        var doneTotal = 0;
+        var lockRetries = 0;
+        var zeroStreak = 0;
+        if (box) {
+          box.style.display = 'block';
+          box.textContent = '正在启动纯 API 连续全站翻译推进...';
+        }
+        function step() {
+          if (!loopRunning) return;
+          api('/queue/run', 'POST', { limit: 1 }).then(function (res) {
+            if (!res || !res.ok) {
+              if (res && res.locked && lockRetries < 5 && loopRunning) {
+                lockRetries += 1;
+                if (box) box.textContent = '后台 Cron 正在处理中，2.5 秒后自动继续推进（第 ' + lockRetries + '/5 次重试）...';
+                setTimeout(step, 2500);
+                return;
+              }
+              loopRunning = false;
+              btnLoop.textContent = '② 连续推进直到翻完';
+              var msg = (res && res.message) ? res.message : '推进中断，请检查 API 配置。';
+              if (box) box.textContent = msg;
+              toast(msg);
+              return;
+            }
+            lockRetries = 0;
+            var proc = res.processed || 0;
+            doneTotal += proc;
+            zeroStreak = proc > 0 ? 0 : (zeroStreak + 1);
+            var remJobs = (typeof res.remaining_jobs === 'number') ? res.remaining_jobs : 0;
+            var remPosts = (typeof res.remaining_posts === 'number') ? res.remaining_posts : 0;
+            var exFailed = (typeof res.exhausted_failed === 'number') ? res.exhausted_failed : 0;
+            var attempted = Array.isArray(res.details) ? res.details.length : 0;
+            var badge = document.getElementById('evotQueueBadge');
+            if (badge) badge.textContent = String(remJobs);
+            if (box) {
+              var line = '本轮完成 ' + proc + ' 项 · 累计完成 ' + doneTotal + ' 项 · 剩余待译 ' + remJobs + ' 项（' + remPosts + ' 篇）';
+              if (exFailed > 0) line += ' · 永久失败待排查 ' + exFailed + ' 项';
+              box.textContent = line;
+            }
+            if (!loopRunning) return;
+            if (remJobs > 0 && attempted > 0 && zeroStreak < 3) {
+              setTimeout(step, 400);
+            } else {
+              loopRunning = false;
+              btnLoop.textContent = '② 连续推进直到翻完';
+              if (remJobs === 0 && exFailed === 0) {
+                toast('全站待译队列已全部翻译完成！');
+              } else if (remJobs === 0 && exFailed > 0) {
+                toast('可执行队列已清空（另有 ' + exFailed + ' 项多次失败任务需检查错误详情）');
+              } else {
+                toast('连续 3 项未成功，推进已暂停（剩余项请检查队列错误详情）');
+              }
+            }
+          }).catch(function () {
+            loopRunning = false;
+            btnLoop.textContent = '② 连续推进直到翻完';
+            if (box) box.textContent = '网络请求中断，可随时再次点击续跑（已翻页面自动跳过）。';
+            toast('网络中断，可随时点续跑。');
+          });
+        }
+        step();
       });
     }
 
@@ -689,6 +915,9 @@
           if (res && res.ok && res.enqueued > 0) {
             setTimeout(function () { window.location.reload(); }, 1200);
           }
+        }).catch(function () {
+          btnBackfill.disabled = false;
+          toast('存量入队请求失败，请检查网络后重试');
         });
       });
     }

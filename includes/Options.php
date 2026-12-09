@@ -81,6 +81,9 @@ final class Options {
 			'llm_base_url'            => 'https://api.deepseek.com/v1',
 			'llm_model'               => 'deepseek-flash',
 			'llm_api_key'             => '',
+			'llm_tone'                => 'editorial', // editorial | b2b_trade | conversion | literal
+			'llm_effort'              => 'low',       // low (fast/cost-saving) | high (deep reasoning)
+			'llm_custom_prompt'       => '',
 			'queue_batch_size'        => 2,
 
 			// Mode A zero-API-key untranslated change email digest (v1.1.0).
@@ -325,25 +328,58 @@ final class Options {
 			$clean['llm_preset'] = $in['llm_preset'];
 		}
 		if ( isset( $in['llm_base_url'] ) ) {
-			$u = esc_url_raw( trim( (string) $in['llm_base_url'] ), array( 'https', 'http' ) );
-			if ( '' !== $u ) {
+			$rawUrl = trim( (string) $in['llm_base_url'] );
+			$u      = esc_url_raw( $rawUrl, array( 'https' ) );
+			if ( '' !== $u && self::isSafeHttpsUrl( $u ) ) {
 				$clean['llm_base_url'] = rtrim( $u, '/' );
 			}
 		}
 		if ( isset( $in['llm_model'] ) ) {
 			$clean['llm_model'] = preg_replace( '/[^a-zA-Z0-9._:\-\/]/', '', trim( (string) $in['llm_model'] ) );
 		}
+		$providedNewLlmKey = false;
 		if ( isset( $in['llm_api_key'] ) ) {
 			$k = trim( (string) $in['llm_api_key'] );
 			// Preserve existing secret when masked placeholder (`••••` or `****`) is submitted from Admin UI.
 			if ( '' === $k ) {
 				$clean['llm_api_key'] = '';
 			} elseif ( false === strpos( $k, '•' ) && false === strpos( $k, '***' ) ) {
-				$clean['llm_api_key'] = sanitize_text_field( $k );
+				$sanKey               = sanitize_text_field( $k );
+				$clean['llm_api_key'] = $sanKey;
+				if ( '' !== $sanKey ) {
+					$providedNewLlmKey = true;
+				}
 			}
+		}
+		// Normalize stored Base URL for official presets so stale cross-provider URLs never linger in DB/UI.
+		$prevPreset    = (string) ( $prev['llm_preset'] ?? 'deepseek' );
+		$prevUrl       = (string) ( $prev['llm_base_url'] ?? 'https://api.deepseek.com/v1' );
+		$presetChanged = ( (string) $clean['llm_preset'] !== $prevPreset );
+		if (
+			in_array( (string) $clean['llm_preset'], array( 'gemini', 'anthropic' ), true )
+			|| ( $presetChanged && in_array( (string) $clean['llm_preset'], array( 'openai', 'deepseek' ), true ) )
+		) {
+			$clean['llm_base_url'] = self::normalizeLlmBaseUrl( (string) $clean['llm_preset'], (string) $clean['llm_base_url'] );
+		}
+		// Security guard (P0-1): clear stored API key whenever provider preset or endpoint host/scheme changes
+		// without an explicit new non-masked key (prevents 2-step key exfiltration & cross-provider key leakage).
+		$prevOrigin    = self::llmEndpointOrigin( $prevPreset, $prevUrl );
+		$nextOrigin    = self::llmEndpointOrigin( (string) $clean['llm_preset'], (string) $clean['llm_base_url'] );
+		$originChanged = ( $nextOrigin !== $prevOrigin );
+		if ( ( $presetChanged || $originChanged ) && ! $providedNewLlmKey ) {
+			$clean['llm_api_key'] = '';
 		}
 		if ( isset( $in['queue_batch_size'] ) ) {
 			$clean['queue_batch_size'] = max( 1, min( 10, (int) $in['queue_batch_size'] ) );
+		}
+		if ( isset( $in['llm_tone'] ) && in_array( $in['llm_tone'], array( 'editorial', 'b2b_trade', 'conversion', 'literal' ), true ) ) {
+			$clean['llm_tone'] = $in['llm_tone'];
+		}
+		if ( isset( $in['llm_effort'] ) && in_array( $in['llm_effort'], array( 'low', 'high' ), true ) ) {
+			$clean['llm_effort'] = $in['llm_effort'];
+		}
+		if ( isset( $in['llm_custom_prompt'] ) ) {
+			$clean['llm_custom_prompt'] = mb_substr( trim( wp_strip_all_tags( (string) $in['llm_custom_prompt'] ) ), 0, 1200, 'UTF-8' );
 		}
 
 		if ( isset( $in['notify_mode'] ) && in_array( $in['notify_mode'], array( 'daily', 'debounce_30m', 'off' ), true ) ) {
@@ -359,6 +395,119 @@ final class Options {
 
 		self::$cache = $clean;
 		return $clean;
+	}
+
+	/**
+	 * Validate that an LLM endpoint URL strictly uses `https://` and targets a public non-loopback/non-private host.
+	 */
+	public static function isSafeHttpsUrl( string $url ): bool {
+		$url = trim( $url );
+		if ( '' === $url ) {
+			return false;
+		}
+		$parts = parse_url( $url );
+		if ( ! is_array( $parts ) ) {
+			return false;
+		}
+		$scheme = strtolower( (string) ( $parts['scheme'] ?? '' ) );
+		$host   = strtolower( rtrim( (string) ( $parts['host'] ?? '' ), '.' ) );
+		if ( 'https' !== $scheme || '' === $host ) {
+			return false;
+		}
+		if ( isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
+			return false;
+		}
+		if (
+			in_array( $host, array( 'localhost', 'ip6-localhost', 'ip6-loopback', 'metadata.google.internal' ), true )
+			|| preg_match( '/\.(?:localhost|local|internal)$/i', $host )
+		) {
+			return false;
+		}
+		$ip = trim( $host, '[]' );
+		if ( false !== filter_var( $ip, FILTER_VALIDATE_IP ) ) {
+			return false !== filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE );
+		}
+		// Enforce RFC 3696 DNS labels and a valid non-numeric TLD (blocks octal/hex/short IPv4 SSRF bypasses like 0177.0.0.1, 127.1, 0x7f.0.0.1, 169.254.43518).
+		$labels = explode( '.', $host );
+		if ( count( $labels ) < 2 ) {
+			return false;
+		}
+		foreach ( $labels as $label ) {
+			if ( '' === $label || ! preg_match( '/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/', $label ) ) {
+				return false;
+			}
+		}
+		$tld = $labels[ count( $labels ) - 1 ];
+		if ( ! preg_match( '/^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/', $tld ) ) {
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Check whether a parsed hostname strictly equals or is a subdomain of `$domain`.
+	 */
+	private static function hostMatchesDomain( string $host, string $domain ): bool {
+		$host   = strtolower( rtrim( $host, '.' ) );
+		$domain = strtolower( ltrim( $domain, '.' ) );
+		if ( '' === $host || '' === $domain ) {
+			return false;
+		}
+		if ( $host === $domain ) {
+			return true;
+		}
+		$suffix = '.' . $domain;
+		return strlen( $host ) > strlen( $suffix ) && substr( $host, -strlen( $suffix ) ) === $suffix;
+	}
+
+	/**
+	 * Normalize an LLM Base URL for official presets, preventing cross-provider URL bleed.
+	 */
+	public static function normalizeLlmBaseUrl( string $preset, string $baseUrl ): string {
+		$baseUrl = rtrim( trim( $baseUrl ), '/' );
+		if ( 'gemini' === $preset ) {
+			return 'https://generativelanguage.googleapis.com/v1beta';
+		}
+		if ( 'anthropic' === $preset ) {
+			return 'https://api.anthropic.com/v1';
+		}
+		$host = strtolower( (string) parse_url( $baseUrl, PHP_URL_HOST ) );
+		if ( 'openai' === $preset ) {
+			if (
+				'' === $baseUrl
+				|| self::hostMatchesDomain( $host, 'deepseek.com' )
+				|| self::hostMatchesDomain( $host, 'googleapis.com' )
+				|| self::hostMatchesDomain( $host, 'anthropic.com' )
+			) {
+				return 'https://api.openai.com/v1';
+			}
+		} elseif ( 'deepseek' === $preset ) {
+			if (
+				'' === $baseUrl
+				|| self::hostMatchesDomain( $host, 'openai.com' )
+				|| self::hostMatchesDomain( $host, 'googleapis.com' )
+				|| self::hostMatchesDomain( $host, 'anthropic.com' )
+			) {
+				return 'https://api.deepseek.com/v1';
+			}
+		}
+		return $baseUrl;
+	}
+
+	/**
+	 * Return canonical `scheme://host[:port]` origin for an LLM preset + base URL pair.
+	 */
+	public static function llmEndpointOrigin( string $preset, string $baseUrl ): string {
+		$eff   = self::normalizeLlmBaseUrl( $preset, $baseUrl );
+		$parts = parse_url( $eff );
+		if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
+			return '';
+		}
+		$origin = strtolower( (string) $parts['scheme'] ) . '://' . strtolower( rtrim( (string) $parts['host'], '.' ) );
+		if ( isset( $parts['port'] ) ) {
+			$origin .= ':' . (int) $parts['port'];
+		}
+		return $origin;
 	}
 
 	/**
@@ -412,7 +561,7 @@ final class Options {
 	public static function patch( array $patch ): array {
 		$current = self::all();
 		update_option( self::SNAPSHOT_OPT, $current, false );
-		$next = self::sanitize( array_merge( $current, $patch ) );
+		$next = self::sanitize( $patch );
 		update_option( self::OPT, $next, true );
 		self::$cache = $next;
 		if ( class_exists( CacheBridge::class ) && method_exists( CacheBridge::class, 'syncLangPrefixes' ) ) {

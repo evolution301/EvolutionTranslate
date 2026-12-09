@@ -195,7 +195,7 @@ final class SeoHead {
 				echo '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@300;400;500;600;700&display=swap">' . "\n";
 			}
 			echo '<style id="evot-rtl-guard">'
-				. 'html[dir="rtl"],html[dir="rtl"] body{direction:rtl;text-align:right}'
+				. 'html[dir="rtl"],html[dir="rtl"] body{direction:rtl;text-align:right;letter-spacing:0 !important}'
 				. ( 'ar' === $curLang ? 'html[lang="ar"] body,html[lang="ar"] button,html[lang="ar"] input,html[lang="ar"] select,html[lang="ar"] textarea{font-family:"IBM Plex Sans Arabic",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}' : '' )
 				. 'html[dir="rtl"] *,html[dir="rtl"] *::before,html[dir="rtl"] *::after{letter-spacing:0 !important}'
 				. 'html[dir="rtl"] bdi,html[dir="rtl"] [dir="ltr"]{direction:ltr;unicode-bidi:isolate}'
