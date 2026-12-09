@@ -1,12 +1,28 @@
+<div align="center">
+
 # EvolutionTranslate
 
-> **专为外贸独立站、品牌出海与 Google 多语高收录打造的 WordPress AI 原生整页语义多语言插件**
+**Evolution301 AI 建站基础设施 · 全球多语言引擎（4/4）**
 
-[![Release](https://img.shields.io/github/v/release/evolution301/EvolutionTranslate?color=09090b)](https://github.com/evolution301/EvolutionTranslate/releases)
-[![WordPress](https://img.shields.io/badge/WordPress-5.8%2B-09090b)](https://wordpress.org/)
-[![PHP](https://img.shields.io/badge/PHP-7.4%2B-09090b)](https://www.php.net/)
-[![Tests](https://img.shields.io/badge/Assertions-337%20Passed-09090b)](#验证与开发)
-[![License](https://img.shields.io/badge/License-GPL--2.0--or--later-09090b)](./LICENSE)
+*专为品牌出海、外贸独立站与 Google 多语高收录打造的 WordPress AI 原生整页语义多语言插件*
+
+[![Release](https://img.shields.io/github/v/release/evolution301/EvolutionTranslate?color=09090b&style=flat-square)](https://github.com/evolution301/EvolutionTranslate/releases)
+[![WordPress](https://img.shields.io/badge/WordPress-5.8%2B-0f172a?style=flat-square)](https://wordpress.org/)
+[![PHP](https://img.shields.io/badge/PHP-7.4%2B-4f46e5?style=flat-square)](https://www.php.net/)
+[![Security](https://img.shields.io/badge/红队加固-5层REST防爆破%20%2B%20零XSS%20%2B%20SSRF锁-16a34a?style=flat-square)](./SECURITY.md)
+[![Tests](https://img.shields.io/badge/回归门禁-337%20项断言全通-09090b?style=flat-square)](#验证与开发)
+[![License](https://img.shields.io/badge/许可证-GPLv2%2B-64748b?style=flat-square)](./LICENSE)
+
+[核心优势对比](#为什么我们比市面上的多语言插件更好) ·
+[30 秒安装](#一如何安装30-秒上线) ·
+[5 分钟配置](#二如何设置5-分钟完成全站配置) ·
+[日常与 AI 接管](#三日常如何使用) ·
+[AI 建站四大金刚矩阵](#五evolution301-ai-建站四大金刚开源底座) ·
+[验证与开发](#验证与开发)
+
+</div>
+
+---
 
 **核心一句话**：把传统多语言插件的“碎词机翻 + 大表慢查询 + 拖垮 Google 收录”彻底重写——**前台 `0` 次 SQL 查询、整句级母语语序重排、未满 `95%` 自动防收录保护、静态页一次精翻永久锁死、日更博客全自动翻译，并通过开放 REST API 原生支持任意 AI 编程工具（Cursor / Claude Code / Codex / Windsurf / ZCode / Antigravity 等）一键零 API 费远程接管与每日定时增量巡检。**
 
@@ -19,41 +35,25 @@
    - Tab 5 新增 **「允许外部密钥远程接管」总开关（`remote_api_enabled`）**（纯用 Mode B 时可彻底关闭外部密钥入口）与 **可选 IPv4/IPv6/CIDR 白名单（`remote_api_ip_allowlist`）**；
    - 所有 `/wp-json/evolutiontranslate/v1/*` 响应强加 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`X-Robots-Tag: noindex, nofollow`，防止 CDN/代理误缓存敏感接口。
 2. **彻底根治反射型 DOM XSS 与同源 SSRF 封堵（`FrontendSwitcher` + `DomExtractor`）**：
-   - 浏览器语言推荐条彻底移除 `innerHTML` 拼接，改用纯 DOM API（`createElement` + `textContent` + 协议校验 `href`）与 `JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT` 安全编码；
+   - 浏览器语言推荐条彻底移除 `innerHTML` 拼接，改用纯 DOM API（`createElement` + `textContent` + 协议校验 `href`）与 `JSON_HEX_*` 安全编码；
    - `DomExtractor::fetchSourceHtml()` 强制同源主机校验（`isSameOriginUrl()`），非本站域名一律拦截拒发。
 3. **快照目录锁死与纵深防御（`BundleStore` + `MigratorTrp` + `Notifier`）**：
    - 所有编译态 PHP 快照头部自动注入 `defined('ABSPATH') || exit;`，缓存目录自动生成 `.htaccess` 与 `web.config` 禁止直访；
-   - 媒体/PDF 覆盖 URL 严格白名单 `http(s)://` 与站内相对路径 `/...`（拦截 `javascript:`/`data:`/`//`）；`MigratorTrp` 动态表名强校验 `/^[A-Za-z0-9_]+$/`；邮件标题剔除 CRLF 控制字符防邮件头注入。
+   - 媒体/PDF 覆盖 URL 严格白名单 `http(s)://` 与站内相对路径 `/...`；`MigratorTrp` 动态表名强校验 `/^[A-Za-z0-9_]+$/`；邮件标题剔除 CRLF 控制字符防邮件头注入。
 
----
+<details>
+<summary><strong>查看历史核心版本亮点（v1.2.0 纯 API 全站托管引擎 · v1.1.0 增量巡检与邮件兜底）</strong></summary>
 
-## v1.2.0 更新说明（历史核心里程碑）
+- **v1.2.0（纯 API 语义引擎 2.0 + 试翻沙箱 + 一键全站进度条）**：
+  - 短数字索引（`"1".."25"`）替代 40 位 SHA-1 哈希立省 ~30% Token；输出上限提至 `16384`；
+  - **5 维硬核质检 + 自动局部修复回路**（校验 `<b1>/<a1>` 配对、SKU/认证号、受保护品牌名、SEO 长度与漏翻，坏标签坚决拒写）；
+  - `llm_effort` 极速省钱档自动适配 DeepSeek `reasoning_effort` 与 Gemini `thinkingBudget: 0`（提速 3–10 倍）；
+  - 4 档翻译风格语气 + 9 大语种反翻译腔商贸指南 + **实时语义质量试翻沙箱（`POST /llm/preview`）** + 单页重翻（`POST /queue/retranslate`）+ Tab 5 全站托管进度条；阿拉伯语 RTL 字距高优先级锁定。
+- **v1.1.0（本机毫秒级覆盖率重算 + 定时增量巡检 + 自愈邮件兜底）**：
+  - 编辑保存文章自动 `<5ms` 本机重算覆盖率，大改跌破 `95%` 立即重挂 `noindex, follow` 门禁；
+  - 新增毫秒级心跳接口 `GET /queue/pending` 与自愈邮件提醒（`Notifier`）；后台文章/页面/产品列表新增「多语言状态」徽章列；`POST /push` 返回精确 `purged_urls` 联动缓存精准刷新。
 
-1. **解决“不想用外部 AI 工具，希望从头到尾全靠 API 高质语义翻译全站”的痛点**：
-   - **底层语义引擎 2.0（`LlmClient` + `Glossary`）**：用短数字索引（`"1".."25"`）替代 40 位 SHA-1 哈希，消除抄错漏译并立省 ~30% Token；输出上限提至 `16384`（修复推理模型思考链占满导致空响应的隐患）；
-   - **5 维硬核质检 + 自动局部修复回路**：自动校验 `<b1>/<a1>` 标签配对、SKU/集装箱/国际认证号（`ISO 9001:2015`、`FSC-C...`、`BS 5852`、`CAL 117`、`40HQ`）、受保护品牌名、SEO 字符上限（`Title ≤ 65`、`Meta ≤ 158`）与“疑似照抄未翻”；发现违例自动发起 1 次定向修复，**坏 `<b1>/<a1>` 标签坚决拒写绝不污染前台 DOM**；
-   - **推理速度与成本可控（`llm_effort`）**：`low`（极速省钱 · 默认）自动在 DeepSeek/OpenAI 传 `reasoning_effort: low`、在 Gemini Flash 传 `thinkingBudget: 0`（实测速度提升 3–10 倍、省 70%+ 思考 Token，遇到旧网关 400 自动优雅降级重试）；`high` 适合核心落地页深度润色；
-   - **从头到尾全站一键托管进度条**：Tab 5 模式 B 新增 **「① 一键存量未满 95% 入队」→「② 连续推进直到翻完（实时进度条 + 随时暂停）」**，无需干等 WP-Cron 慢慢跑，几分钟直推完稿。
-2. **解决“API 译文效果不满意怎么快速调校与重翻”的痛点**：
-   - 新增 **4 档翻译风格语气**（高定品牌克制风 / B2B 工程贸易风 / B2C 种草转化风 / 严谨直译风）、**9 大外贸语种反翻译腔商贸指南**（如西语正式 `usted`、俄语地道行业词防英文直译腔）及 **自定义翻译纠偏备注（`llm_custom_prompt`）**；
-   - 新增 **实时语义质量试翻沙箱（`POST /llm/preview`）**：边改模型/风格/纠偏备注边点击「按当前规则试翻 4 段」，秒看译文与 5 维质检绿标，满意再全站开跑；
-   - Tab 2 校对台新增 **「AI 按当前规则重翻本页」（`POST /queue/retranslate`）**：不满意的单页一键按新风格重翻，自动保护 `status=2` 人工锁定译文。
-3. **阿拉伯语 RTL 字距高优先级加固（`SeoHead`）**：将 `letter-spacing: 0 !important` 显式锁定至 `html[dir="rtl"] body`，彻底覆盖高优先级子主题 `body` 字距规则。
-
----
-
-## v1.1.0 更新说明（历史核心里程碑）
-
-1. **解决“老页面改稿后覆盖率失真、半成品误暴露给 Google”的隐患**：
-   - 编辑并保存已发布文章/页面时，`QueueWorker::onSavePost()` 现自动调用 `<5ms` 无回环本机覆盖率重算（`DomExtractor::recalcPostCoverageLocal()`）——**大改跌破 `95%` 立即重挂 `noindex, follow` 门禁**，小改仍 `≥95%` 保持收录不误伤，且只将真正变脏的语种送入待补翻队列；
-   - 专门兼容真实生产站点边界：自定义 PHP 模板空正文页不被误覆写为 `0%`、SKU-only 标题页不被误标 `100%`、GeneratePress 隐藏标题页/自带 `<h1>` 页与 Rank Math `%title%` 模板变量不再造成误降分，且渲染全程 `ob_start()` 隔离绝不污染 Gutenberg REST JSON。
-2. **解决“模式 A 零 API 费接管后发新文容易忘补翻”的痛点（定时巡检 + 自愈邮件兜底）**：
-   - 新增毫秒级增量心跳接口 **`GET /wp-json/evolutiontranslate/v1/queue/pending`**（零 DOM 扫描，按 `post_id` 聚合输出真实待翻总数与脏语种），并在后台 Tab 5 接管指令中原生引导 AI 顺手挂好每日增量定时巡检任务（`pending_posts = 0` 直接静默退出）；
-   - 新增 **未翻译变更邮件兜底提醒（`Notifier`）**：支持 **每日定时汇总（`daily`，默认） / 变更后 30 分钟合并聚合（`debounce_30m`） / 关闭（`off`）** 三档节奏，收件箱留空自动读取 WP 管理员邮箱（支持逗号多收件人），提供后台一键 **「发送测试邮件」**（`POST /notify/test`）实测 SMTP；**具备自愈静默机制**——发信前实时复查队列，若本机 AI 已提前翻完则自动不发邮件，且邮件正文永不包含明文密钥；
-   - 同步拦截幽灵告警：文章转草稿、进回收站或删除时自动清除 `wp_evot_queue` 待办行，并支持插件静默升级自动补齐定时任务。
-3. **补齐后台多语种状态全局可见性与精准 CDN 缓存联动**：
-   - 在 WordPress **文章 / 页面 / 自定义产品 CPT 列表页**新增 `O(1)` 内存直读的 **「多语言状态」** 徽章列（`完稿 / 待补翻 / 未翻译`），并在顶部 Admin Bar 显示实时待补翻篇数角标；
-   - `POST /push` 升级为**分段推送安全清队**（仅当页面达标或 `dirty_count === 0` 才标 `done`，避免分批推送中途丢队列）并返回精确 **`purged_urls`** 列表，同时触发 `evot_after_purge_urls` 与可选 Cloudflare 精准清缓存；`GET /batches` 发现已 100% 完稿页面时也会自动自愈清理残留队列。
+</details>
 
 ---
 
@@ -78,7 +78,7 @@
 1. **`O(1)` 编译态快照引擎，前台零 SQL 查询**
    - 译文存放在轻量索引表（`wp_evot_segments`、`wp_evot_queue`、`wp_evot_media_map`），并按页编译为原生 PHP 数组快照（`wp-content/cache/evolution-translate/{lang}/bundle-{id}.php`），直接由 PHP OPcache 内存读取——**访客打开外语页时 `0` 次数据库查询**，数据库体积相比传统字典表缩小 `95%+`。
 2. **块级 `<b1>` / `<a1>` 整句语序重排 + 现代 HTML5 安全隔离**
-   - 传统插件遇到 `We ship <strong>30–45 days</strong> from <a href="/factory/">Foshan</a>.` 会切成 3 段孤立词组导致语法崩坏；本插件用编号占位符整句送给 AI（`We ship <b1>30–45 days</b1> from <a1>Foshan</a1>.`），让阿语、俄语、西语、法语按母语语序自然重排，再经严格白名单零 XSS 还原。
+   - 传统插件遇到 `We ship <strong>30–45 days</strong> directly from <a href="/factory/">our factory</a>.` 会切成 3 段孤立词组导致语法崩坏；本插件用编号占位符整句送给 AI（`We ship <b1>30–45 days</b1> directly from <a1>our factory</a1>.`），让阿语、俄语、西语、法语按母语语序自然重排，再经严格白名单零 XSS 还原。
    - 单遍词法扫描严格隔离 `<script>`、`<style>` 与 `<!-- HTML 注释 -->`，原生保留 `popover`、`focusgroup`、`hidden="until-found"` 等现代属性，同时自动本地化 `<textarea>` 的 `placeholder` 与 `aria-label`。
 3. **独创「95% 完稿收录门禁」保护 Google 权重**
    - 任何单页某语种覆盖率未满 **`95%`**（阈值可调）时，自动输出 `noindex, follow`，并将其从 `hreflang` 集群与 XML Sitemap 中隐藏；翻译达标瞬间自动解锁 `index, follow` 并写入 `hreflang` 与 Rank Math 多语 Sitemap。
@@ -103,7 +103,7 @@
 1. 前往本仓库 [Releases 页面](https://github.com/evolution301/EvolutionTranslate/releases/latest) 下载最新版 **`evolution-translate.zip`**；
 2. 登录 WordPress 后台 → **插件 → 安装插件 → 上传插件**，选择 ZIP 上传并点击**启用**；
 3. 启用后插件会自动：
-   - 创建轻量级索引表与 `wp-content/cache/evolution-translate/` 快照目录；
+   - 创建轻量级索引表与 `wp-content/cache/evolution-translate/` 快照目录（自动写入 `.htaccess` + `web.config` 禁止直访）；
    - 生成专属高熵接口密钥（`X-EvolutionTranslate-Key`）；
    - 刷新伪静态规则并自动同步语种前缀给 `EvolutionCache`（如已安装）。
 4. 后续发布新版本时，WordPress 后台「插件」页会自动收到 GitHub 官方 Release 更新提示，**一键升级、零授权码限制**。
@@ -120,123 +120,91 @@
 1. **选择源语言**（默认 `en` 英语）与**勾选目标语种**（支持 20 种主流外贸语种：`en, fr, es, ru, ar, pt, de, it, nl, pl, tr, ja, ko, zh, vi, th, id, he, fa, sv`）；
 2. **挑选前端切换器样式**：内置 `v1`–`v5` 共 5 套样式（推荐默认 `v1`：`0px` 矢量国旗 + 大写语种码下拉，适配高端独立站审美）；
 3. **配置移动端独立展示位（不藏进汉堡菜单）**：
-   - 在 Tab 3 下方 **「移动端独立展示位」** 直接 4 选 1，右侧手机框实时预览：
-     - **① 顶部 Header 栏（汉堡左侧）**：手机端自动插在主题汉堡按钮左侧，与 Logo 同排对齐（找不到汉堡时自动降级为左下角悬浮）；
-     - **② 左下角悬浮（仅移动端）**：仅手机端生效、桌面端自动隐藏不重复，完美错开右下角 WhatsApp/客服与返回顶部，下拉向上展开；
-     - **③ 右下角悬浮（仅移动端）** / **④ 仅随菜单折叠**；
-   - 可按主题微调触发断点（默认 `1024px`）、底角安全边距（默认 `18px`）及可选 Header 汉堡 CSS 选择器。
-4. **桌面端挂载到导航栏或任意位置**（三选一）：
-   - 开启后台「自动追加到主导航菜单」开关；
-   - 在主题模板 / 页眉插入短代码：
-     ```text
-     [evolution_lang_switcher preset="v1" radius="0" flags="1" label="code"]
-     ```
-     *(若从 TranslatePress 迁移过来，原有 `[language-switcher]` 短代码自动生效，无需逐页修改！)*
-   - 或在主题 PHP 中直接调用模板标签：
-     ```php
-     <?php if ( function_exists( 'evolution_translate_switcher' ) ) { evolution_translate_switcher(); } ?>
-     ```
+   - 在 Tab 3 下方 **「移动端独立展示位」** 直接 4 选 1，右侧手机框实时预览（顶部 Header 汉堡左侧自动挂载 / 左下角仅移动端悬浮 / 右下角悬浮 / 随菜单折叠）；
+4. **桌面端挂载到导航栏或任意位置**（三选一）：开启自动追加主导航、插入 `[evolution_lang_switcher preset="v1" radius="0" flags="1" label="code"]` 短代码（原生兼容旧 `[language-switcher]`），或在主题调用 `evolution_translate_switcher()`。
 
-### 第 2 步：设定品牌人设、术语锁与 SEO（Tab 4：`品牌语义、术语锁与 SEO` · **自动 + 手动双兼容**）
-这是拉开“母语买手质感”和“廉价机翻”差距的最关键一步——**无需从零手写，插件已支持全自动识别 + 随时手动微调**：
-1. **一键自动提取（零 API 费，自动扫描 首页 / About / Contact Us）**：
-   - 首次启用时，插件会自动从站点标题、**首页**、**About / About Us**、**Contact / Contact Us**（含 `Organization` JSON-LD、主标题、首段摘要、认证编号、贸易术语、SKU 型号及联系邮箱）预填真实品牌背景；
-   - 网站改版后，随时在 Tab 4 点击 **「从首页 / About / Contact 自动提取」** 即可秒级重新抓取并**合并保留**你之前手工写好的词条（绝不粗暴覆盖）；若已在 Tab 5 配置大模型 Key，还可点 **「AI 深度润色」** 进一步精炼人设。
-2. **随时手动微调 `品牌行业人设 (Brand Context)` 与 `术语锁 (Protected Terms)`**：
-   - 自动填入输入框后，你可以直接增删改调性说明或补充专属品牌词/型号（如 `NV-550`、`ISO 9001:2015`、`BS 5852`、`40HQ`、`MOQ`），确认满意后点击保存。
-3. **确认 `95% 完稿收录门禁`**：建议保持默认 **`95%`**（全站翻译就绪前自动保护 Google 收录不被半成品污染）。
+### 第 2 步：设定品牌人设、术语锁与 SEO（Tab 4：`品牌语义、术语锁与 SEO`）
+1. **一键自动提取（零 API 费）**：自动扫描站点首页 / About / Contact（含 `Organization` JSON-LD、认证号、贸易术语、SKU 型号），合并保留手工词条，支持一键 AI 深度润色；
+2. **微调 `品牌行业人设` 与 `术语锁`**：锁定品牌名与专业型号/认证代码（如 `Model X-200`、`ISO 9001:2015`、`CE`、`40HQ`、`MOQ`）；
+3. **确认 `95% 完稿收录门禁`**：建议保持默认 `95%`。
 
 ### 第 3 步：选择翻译引擎 / 迁移旧站（Tab 5：`AI 接管 & 自动队列`）
-你可以按团队习惯自由选择以下 **两种模式（可同时配合使用）**：
-
-- **模式 1：AI Agent 一键远程接管 + 每日增量巡检 & 邮件兜底（强烈推荐，零额外 API 费、不限工具）**
-  - 在 Tab 5 页面直接点击 **「一键复制 AI 接管与定时巡检指令」**（内含站点地址与 `X-EvolutionTranslate-Key`），粘贴发给你顺手的任意 AI 编程工具——**Cursor、Claude Code（CC）、Codex、Windsurf、ZCode、DSH、Antigravity** 等全系通用，即可全自动完成整站语义精翻、双轨 SEO 重写与 `95%` 门禁解锁，并建立每日调用 `GET /queue/pending` 的轻量增量巡检任务；
-  - 同卡片下方可按需调整 **「未翻译变更邮件兜底提醒」**（默认 **每日定时汇总**，可选 **变更后 30 分钟聚合** 或 **关闭**），点击 **「发送测试邮件」** 即可验证站点 SMTP；若 AI 定时任务已提前翻完，则自动静默不打扰。
-- **模式 2：纯 API 全站托管 & 语义自动引擎（不想折腾外部 AI 工具时的主力全自动模式）**
-  - 选择主流服务商预设（**DeepSeek `deepseek-flash`** / **Gemini Flash `gemini-3.6-flash`** / **Gemini Lite `gemini-3.5-flash-lite`（超省钱）** / **OpenAI** / **Anthropic Claude**）或接入任意 **OpenAI 兼容接口**；**模型名称（Model ID）完全开放手填**；
-  - 填入 API Key 后可自由选择 **语义风格语气（4 档）**、**推理速度与成本档位（极速省钱 / 深度精翻）** 与 **自定义翻译纠偏备注**，并点 **「按当前规则试翻 4 段」** 当场验质检；满意后保存并点 **「① 一键存量未满 95% 入队」→「② 连续推进直到翻完」** 即可全站一键翻完，后续每发新文章/改老页面全自动静默补翻并刷缓存；单页不满意可在 Tab 2 校对台点 **「AI 按当前规则重翻本页」**。
-- **（可选）从 TranslatePress 老站迁移**：
-  - 在 Tab 5 迁移区先扫描旧表，默认选择 **`仅导入人工已审词条（status=2）`**，一键回收历史人工精华、彻底抛弃旧机翻垃圾，然后停用 TranslatePress 即可无缝切流。
+- **模式 1：AI Agent 一键远程接管 + 每日增量巡检 & 邮件兜底（零额外 API 费、全系工具通用）**
+  - 一键复制接管指令发给 Cursor / Claude Code / Codex / Windsurf / ZCode / Antigravity 等任意 AI 工具，即可全自动精翻、锁死 `status=2` 并建立每日增量巡检；
+- **模式 2：纯 API 全站托管 & 语义自动引擎**
+  - 支持 DeepSeek / Gemini / OpenAI / Anthropic Claude 与任意 OpenAI 兼容网关，配 4 档翻译风格、试翻沙箱与全站托管进度条；
+- **（可选）TranslatePress 无痛迁移**：默认仅导入 `status=2` 人工已审精品词条，自动抛弃旧机翻垃圾。
 
 ---
 
 ## 三、日常如何使用？
 
-### 1. 看懂「概览与 95% 收录大盘」（Tab 1）
-- 顶部 Bento 仪表盘实时展示：**各语种已锁词条数、平均覆盖率、已放行 Google 收录页数（`index`）、受门禁保护页数（`noindex`）、编译态快照数与异步队列进度**；
-- 任何页面一旦绿灯过 `95%`，即可在浏览器打开 `/es/页面/`、`/ar/页面/` 查验 `<html lang dir>`、`hreflang` 与渲染效果。
+1. **概览与 95% 收录大盘（Tab 1）**：实时查看各语种已锁词条数、平均覆盖率、Google 收录放行页数与异步队列进度。
+2. **按页三栏双语校对台（Tab 2）**：逐页精校译文自动升为 `status=2` 永久锁死，支持为不同语种单独指定替换图片/PDF 规格书 URL。
+3. **开放 19 个 REST API（`/wp-json/evolutiontranslate/v1/*`）与 WP-CLI**：
 
-### 2. 用「按页三栏双语校对台」精修重点页面与图片（Tab 2）
-- 左侧选页面与语种，中间看英文原文，右侧直接改译文并自动升为 **`status=2` 永久锁死**（后续自动队列绝不覆盖人工定稿）；
-- **按页媒体/PDF 覆盖**：如果俄语站或阿语站需要换不同语言的规格书 PDF、带文字 Banner 图，可直接在校对台为该语种单独指定替换媒体 URL。
-
-### 3. 配合全系 AI Agent 远程接管（开放 19 个 REST API 全景）
-所有接口统一挂在 `/wp-json/evolutiontranslate/v1/`，通过请求头 `X-EvolutionTranslate-Key: <你的密钥>` 鉴权，**Cursor、Claude Code（CC）、Codex、Windsurf、ZCode、DSH、Antigravity** 及任意自定义脚本均可直接调用：
+<details>
+<summary><strong>点击展开：19 个 REST 接口清单与 WP-CLI 命令速查</strong></summary>
 
 | # | 接口 | 方法 | 作用 |
 |---|---|---|---|
 | 1 | `/status` | `GET` | 读取全站语种、95% 门禁覆盖率、快照数、提醒模式与待翻篇数 |
-| 2 | `/settings` | `GET` / `POST` | 读写品牌行业人设、禁译词锁、门禁阈值、风格语气、提醒节奏或轮换密钥 |
+| 2 | `/settings` | `GET` / `POST` | 读写品牌人设、术语锁、门禁阈值、安全总开关/IP 白名单或轮换密钥 |
 | 3 | `/rollback` | `POST` | 一键回滚上一次设置快照 |
 | 4 | `/pages` | `GET` | 列出已发布页面/文章在各语种下的覆盖率与索引放行状态 |
-| 5 | `/batches` | `GET` | 按页拉取整页语义包（含 Track A SEO + Track B `<b1>/<a1>` 块级正文，已完稿页自动清理残留队列） |
-| 6 | `/inspector` | `GET` | 拉取单页三栏校对台详情（逐段状态、型号锁命中与媒体/PDF 清单） |
-| 7 | `/push` | `POST` | 批量推回译文（传 `status: 2` 永久锁死），自动重算覆盖率、达标才清队、重编快照并返回 `purged_urls` |
+| 5 | `/batches` | `GET` | 按页拉取整页语义包（Track A SEO + Track B `<b1>/<a1>` 块级正文） |
+| 6 | `/inspector` | `GET` | 拉取单页三栏校对台详情与媒体/PDF 清单 |
+| 7 | `/push` | `POST` | 批量推回译文并重编快照，返回精确 `purged_urls` |
 | 8 | `/media` | `POST` | 保存或清空某语种的独立图片/PDF 替换映射并刷新该页缓存 |
 | 9 | `/queue` | `GET` | 查看最近异步翻译队列记录与状态 |
-| 10 | `/queue/pending` | `GET` | 毫秒级增量心跳接口（零 DOM 扫描，按 `post_id` 返回真实待翻篇数、语种与 `digest_hash`） |
-| 11 | `/notify/test` | `POST` | 立即发送测试邮件验证站点 SMTP / `wp_mail()` 通道（无效邮箱返回 `400`） |
+| 10 | `/queue/pending` | `GET` | 毫秒级增量心跳接口（零 DOM 扫描，返回待翻篇数与 `digest_hash`） |
+| 11 | `/notify/test` | `POST` | 立即发送测试邮件验证站点 SMTP / `wp_mail()` 通道 |
 | 12 | `/queue/enqueue` | `POST` | 将单篇或全站未满 `95%` 存量内容送入异步待译队列 |
-| 13 | `/queue/run` | `POST` | 立即推进若干条后台大模型翻译队列任务（返回剩余篇数与任务数供前台进度条续跑） |
-| 14 | `/queue/retranslate` | `POST` | 按新风格/术语表重翻指定页面或全站 `status < 2` 译文（默认保护人工锁，可选 `run_now: true`） |
-| 15 | `/llm/preview` | `POST` | 实时语义质量试翻沙箱（支持传入未保存的模型/语气/纠偏备注，立即返回 4 段译文与 5 维质检结果） |
+| 13 | `/queue/run` | `POST` | 立即推进若干条后台大模型翻译队列任务 |
+| 14 | `/queue/retranslate` | `POST` | 按新风格/术语表重翻指定页面或全站 `status < 2` 译文 |
+| 15 | `/llm/preview` | `POST` | 实时语义质量试翻沙箱（4 段试翻 + 5 维质检） |
 | 16 | `/snapshots/compile` | `POST` | 手动全量重编 `O(1)` PHP 快照并可选重扫覆盖率 |
-| 17 | `/import-trp` | `GET` / `POST` | 预览并按 `human_only` 模式纯净回收 TranslatePress `status=2` 人工译文 |
-| 18 | `/test-llm` | `POST` | 实测大模型 API 连通性（支持界面未保存参数的即时测试） |
-| 19 | `/profile/detect` | `POST` | 自动扫描首页 / About / Contact 生成品牌人设与合并术语锁（零 API 费，可选 `use_llm` 与 `apply`） |
-
-### 4. 运维自动化（WP-CLI 命令）
-适合服务器脚本与 CI 巡检：
+| 17 | `/import-trp` | `GET` / `POST` | 预览并纯净回收 TranslatePress `status=2` 人工译文 |
+| 18 | `/test-llm` | `POST` | 实测大模型 API 连通性 |
+| 19 | `/profile/detect` | `POST` | 自动扫描首页 / About / Contact 生成品牌人设与合并术语锁 |
 
 ```bash
-wp evolutiontranslate status       # 查看各语种覆盖率、95% 门禁与队列状态
-wp evolutiontranslate scan         # 扫描已发布页面/文章并更新覆盖率基线
-wp evolutiontranslate compile      # 重编全部 O(1) PHP 静态快照并清缓存
-wp evolutiontranslate queue        # 推进/检查后台异步翻译队列
-wp evolutiontranslate import_trp   # CLI 模式导入 TranslatePress status=2 译文
-wp evolutiontranslate detect_profile --apply  # 自动从首页/About/Contact 提取并合并品牌人设与术语锁
-wp evolutiontranslate rotate_key   # 一键轮换 REST API 接管密钥
+wp evolutiontranslate status                 # 查看各语种覆盖率、95% 门禁与队列状态
+wp evolutiontranslate scan                   # 扫描已发布页面/文章并更新覆盖率基线
+wp evolutiontranslate compile                # 重编全部 O(1) PHP 静态快照并清缓存
+wp evolutiontranslate queue                  # 推进/检查后台异步翻译队列
+wp evolutiontranslate import_trp             # CLI 模式导入 TranslatePress status=2 译文
+wp evolutiontranslate detect_profile --apply # 自动提取并合并品牌人设与术语锁
+wp evolutiontranslate rotate_key             # 一键轮换 REST API 接管密钥
 ```
+
+</details>
 
 ---
 
 ## 四、常见问题（FAQ）
 
 1. **为什么刚装完打开 `/es/` 页面源码看到 `noindex, follow`？**
-   这是 `95% 完稿收录门禁` 正在保护你的网站，防止半成品英文混排页面被 Google 抓走拉低整站评分。当该页翻译覆盖率达到 `95%` 后会自动变为 `index, follow` 并进入 `hreflang` 与 Sitemap。
+   这是 `95% 完稿收录门禁` 正在保护你的网站，防止半成品混排页面被 Google 抓走拉低整站评分。翻译覆盖率达到 `95%` 后会自动解锁 `index, follow` 并进入 `hreflang` 与 Sitemap。
 2. **我已经装了 TranslatePress，切过来会丢 URL 权重或 404 吗？**
-   不会。本插件保持干净的目录式结构（`/es/original-slug/`、`/ar/original-slug/`），不篡改英文 slug，且默认兼容 `[language-switcher]` 短代码。建议先导入 `status=2` 人工译文 → 跑完核心页语义精翻 → 停用 TranslatePress → 刷新全站缓存。
-3. **会和 `EvolutionCache` 或 Cloudflare 冲突、导致中英文串页吗？**
-   不会。`v1.0.1+` 已实现路由前缀精确作用域隔离，并与 `EvolutionCache` 自动同步语种前缀配置，各语种整页缓存 Key 100% 独立，推回新译文时自动触发精准刷新。
-4. **卸载插件会删掉我的翻译数据吗？**
-   停用插件仅清理定时任务，**完整保留所有翻译表与配置**，方便升级与切换排查。
+   不会。本插件保持干净的目录式结构（`/es/original-slug/`、`/ar/original-slug/`），不篡改英文 slug，且默认兼容 `[language-switcher]` 短代码。
+3. **会和 `EvolutionCache` 或 Cloudflare 冲突导致串语种吗？**
+   不会。已与 `EvolutionCache` 自动同步语种前缀配置，各语种整页缓存 Key 100% 独立，推回译文时自动按页精准刷新缓存。
+4. **停用插件会删掉我的翻译数据吗？**
+   不会。停用仅清理定时任务，完整保留全部翻译表与配置。
 
 ---
 
-## 五、Evolution Suite 官方黄金搭档（双 100 加速 + 一键建站）
+## 五、Evolution301 AI 建站「四大金刚」开源底座
 
-`EvolutionTranslate` 属于 **Evolution Suite（Evolution301）** 独立站基础设施套件，与同门兄弟插件在代码内核层原生打通，**推荐三件套组合使用，开箱即满血**：
+`EvolutionTranslate` 是 **[Evolution301](https://github.com/evolution301)** 开源 AI 建站基础设施套件的 **第 4 块拼图**，四个项目从服务器、设计系统、性能引擎到多语言全链路原生打通：
 
-### 1. 同门缓存兄弟：👉 **[evolution301/EvolutionCache（点击前往）](https://github.com/evolution301/EvolutionCache)**
-**专为现代 AI 建站 WordPress 打造的轻量级整页缓存与 PageSpeed 双 100 加速引擎** —— 与 `EvolutionTranslate` 共享同一套 `Evolution Suite VI 2.0` 后台视觉，并在底层做了 **5 项原生内核级协同**：
-- **语种目录零配置原生共享**：`EvolutionCache` `Dropin` 原生优先读取 `evolution_translate_settings`，在后台增删语种保存瞬间自动刷新 `config.json`（零 TranslatePress 依赖）；
-- **零 SQL 精准按页刷新**：翻译定稿或改完译文时，`CacheBridge` 直调 `EvolutionCache` 的 `PurgeIndex::purgeUrls()`（SHA-256 反向索引），只精准清该页的桌面+手机+对应语种缓存，绝不误伤整站；
-- **多语种全自动断点预热**：`EvolutionCache` 预热器自动发现并预热全部外语目录页（`/es/`、`/ar/`、`/ru/` 等），配合 Brotli L9 / Gzip L9 零拷贝直出，外语页同样稳定双 98–100 分；
-- **首屏切换器零误伤保护**：前后台切换器的内联 JS 与 CSS 均原生挂载 `data-ec-keep="1"` 与 `.evot-switcher` 豁免白名单，JS 延迟与 Critical CSS 绝不打断手机端 Header 挂载与下拉交互；
-- **全系 AI Agent 联合运维**：两兄弟均内置受独立密钥保护的 REST 接口，任意顺手的 AI 编程助手（Cursor / CC / Codex / Windsurf / ZCode / Antigravity）即可同时接管全站「语义精翻 + 缓存调优」。
-
-### 2. 一键 VPS 建站与迁站搭档：👉 **[evolution301/wp-vps-migration-kit（点击前往）](https://github.com/evolution301/wp-vps-migration-kit)**
-- 一句指令自动编排 **VPS + 1Panel + Docker（WordPress + MariaDB + Redis + PHP OPcache/JIT）+ Cloudflare**，内置容器端口直连 WP-Cron 与 S2S 无损迁站，为 `EvolutionCache + EvolutionTranslate` 提供 24 小时稳跑底层环境。
+| 环节 | 开源项目 | 协同亮点 |
+|---|---|---|
+| **1. 服务器与安全底座** | **[wp-vps-migration-kit](https://github.com/evolution301/wp-vps-migration-kit)** | 自动编排 Docker + Redis + OPcache/JIT + 直连容器 WP-Cron + Nginx/Apache 默认封死 `evolution-translate/` 编译快照目录并对 REST 接口加 C 级限流 |
+| **2. 品牌视觉与设计系统** | **[brand-vi-architect](https://github.com/evolution301/brand-vi-architect)** | 建站前先确立唯一 VI 2.0 视觉规范、多语种与阿拉伯语 RTL 排印基准，从源头防止多语切换炸版 |
+| **3. 整页缓存与双 100 加速** | **[EvolutionCache](https://github.com/evolution301/EvolutionCache)** | 与本插件共享 VI 2.0 后台视觉并原生内核级握手：语种前缀自动同步、翻译定稿精准按页清缓、外语页自动预热、首屏切换器 `data-ec-keep="1"` 零误伤 |
+| **4. AI 原生语义多语言** | **[EvolutionTranslate](https://github.com/evolution301/EvolutionTranslate)**（本仓库） | 前台 0 SQL 编译态快照、`<b1>/<a1>` 语序重排、95% 收录门禁与全系 AI Agent 零 API 费接管 |
 
 ---
 
@@ -252,4 +220,4 @@ php tests/run-tests.php
 
 ## 开源协议
 
-本项目基于 [GPL-2.0-or-later](./LICENSE) 开源，属于 **Evolution Suite（Evolution301）** 独立站基础设施套件，与 `EvolutionCache` 共享统一的 `Evolution Suite VI 2.0` 设计规范。
+本项目基于 [GPL-2.0-or-later](./LICENSE) 开源，由 **[Evolution301](https://github.com/evolution301)** 维护，属于 **Evolution301 AI 建站开源基础设施套件**。
