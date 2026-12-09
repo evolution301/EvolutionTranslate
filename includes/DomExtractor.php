@@ -85,13 +85,7 @@ final class DomExtractor {
 		if ( '' === $html && $post_id > 0 ) {
 			$post = get_post( $post_id );
 			if ( $post ) {
-				$rmTitle = (string) get_post_meta( $post_id, 'rank_math_title', true );
-				$rmDesc  = (string) get_post_meta( $post_id, 'rank_math_description', true );
-				$title   = '' !== $rmTitle ? $rmTitle : $post->post_title;
-				$body    = apply_filters( 'the_content', $post->post_content );
-				$html    = '<!doctype html><html><head><title>' . esc_html( $title ) . '</title>'
-					. ( '' !== $rmDesc ? '<meta name="description" content="' . esc_attr( $rmDesc ) . '">' : '' )
-					. '</head><body><h1>' . esc_html( $post->post_title ) . '</h1>' . $body . '</body></html>';
+				$html = self::buildLocalPostHtml( $post );
 			}
 		}
 
@@ -115,15 +109,22 @@ final class DomExtractor {
 				}
 			}
 			$total = count( $segments );
-			$pct   = $total > 0 ? round( ( $done / $total ) * 100, 1 ) : 100.0;
-			BundleStore::updateCoverage( $l, $post_id, $pct );
+			if ( $total > 0 ) {
+				$pct = round( ( $done / $total ) * 100, 1 );
+				BundleStore::updateCoverage( $l, $post_id, $pct );
+				$indexable = ( $gate <= 0 || $pct >= (float) $gate );
+			} else {
+				// Never fabricate 100% (nor overwrite stored coverage) when fetch failed or yielded 0 translatable segments.
+				$pct       = BundleStore::getCoverage( $l, $post_id );
+				$indexable = false;
+			}
 
 			$langStatus[ $l ] = array(
 				'total'        => $total,
 				'translated'   => $done,
 				'dirty_count'  => count( $dirty ),
 				'coverage_pct' => $pct,
-				'indexable'    => ( $gate <= 0 || $pct >= (float) $gate ),
+				'indexable'    => $indexable,
 				'dirty_hashes' => $dirty,
 			);
 		}
@@ -169,6 +170,144 @@ final class DomExtractor {
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * Detect whether the live theme template suppresses the WordPress `post_title` heading
+	 * (e.g. GeneratePress Disable Content Title, Astra/Kadence/Neve title toggles, or an explicit `<h1>` in body).
+	 */
+	private static function isPostTitleHidden( int $postId, string $renderedBody ): bool {
+		if ( preg_match( '#<h1\b#i', $renderedBody ) ) {
+			return true;
+		}
+		if ( $postId <= 0 || ! function_exists( 'get_post_meta' ) ) {
+			return false;
+		}
+		$gp = get_post_meta( $postId, '_generate-disable-headline', true );
+		if ( ! empty( $gp ) && 'false' !== strtolower( (string) $gp ) ) {
+			return true;
+		}
+		if ( 'disabled' === strtolower( (string) get_post_meta( $postId, 'site-post-title', true ) ) ) {
+			return true;
+		}
+		if ( 'hide' === strtolower( (string) get_post_meta( $postId, '_kad_post_title', true ) ) ) {
+			return true;
+		}
+		if ( 'on' === strtolower( (string) get_post_meta( $postId, 'neve_meta_disable_title', true ) ) ) {
+			return true;
+		}
+		$generic = get_post_meta( $postId, 'hide_page_title', true );
+		if ( ! empty( $generic ) && 'false' !== strtolower( (string) $generic ) ) {
+			return true;
+		}
+		$elSettings = get_post_meta( $postId, '_elementor_page_settings', true );
+		if ( is_array( $elSettings ) && isset( $elSettings['hide_title'] ) && 'yes' === strtolower( (string) $elSettings['hide_title'] ) ) {
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Build lightweight local HTML directly from a WP_Post object (zero HTTP loopback, < 5ms).
+	 *
+	 * Returns empty string for custom PHP template pages or empty/shortcode-only `post_content`
+	 * so local recalculation never overwrites real live-template coverage with false `0%` or `100%`.
+	 *
+	 * @param object $post WordPress post object (`WP_Post` or stdClass in unit tests).
+	 */
+	public static function buildLocalPostHtml( $post ): string {
+		if ( ! is_object( $post ) ) {
+			return '';
+		}
+		$postId  = isset( $post->ID ) ? (int) $post->ID : 0;
+		$rmTitle = ( $postId > 0 && function_exists( 'get_post_meta' ) ) ? trim( (string) get_post_meta( $postId, 'rank_math_title', true ) ) : '';
+		$rmDesc  = ( $postId > 0 && function_exists( 'get_post_meta' ) ) ? trim( (string) get_post_meta( $postId, 'rank_math_description', true ) ) : '';
+		// Skip unresolved Rank Math template variables (e.g. `%title% %sep% %sitename%`) that never match live HTML.
+		if ( '' !== $rmTitle && preg_match( '/%[a-z0-9_]+%/i', $rmTitle ) ) {
+			$rmTitle = '';
+		}
+		if ( '' !== $rmDesc && preg_match( '/%[a-z0-9_]+%/i', $rmDesc ) ) {
+			$rmDesc = '';
+		}
+
+		$pTitle = isset( $post->post_title ) ? trim( (string) $post->post_title ) : '';
+		$pBody  = isset( $post->post_content ) ? (string) $post->post_content : '';
+		$body   = $pBody;
+
+		// Render Gutenberg blocks / classic paragraphs inside an isolated output buffer so save_post
+		// never leaks into REST JSON, never mutates global $post, and never crashes on faulty dynamic blocks.
+		if ( '' !== trim( $body ) ) {
+			$obLevel         = ob_get_level();
+			$hadGlobalPost   = array_key_exists( 'post', $GLOBALS );
+			$savedGlobalPost = $hadGlobalPost ? $GLOBALS['post'] : null;
+			ob_start();
+			try {
+				if ( function_exists( 'strip_shortcodes' ) ) {
+					$body = (string) strip_shortcodes( $body );
+				}
+				$hasBlocks = function_exists( 'has_blocks' ) && has_blocks( $body );
+				if ( $hasBlocks && function_exists( 'do_blocks' ) ) {
+					$body = (string) do_blocks( $body );
+				}
+				if ( function_exists( 'strip_shortcodes' ) ) {
+					$body = (string) strip_shortcodes( $body );
+				}
+				if ( ! $hasBlocks && function_exists( 'wpautop' ) ) {
+					$body = (string) wpautop( $body );
+				}
+			} catch ( \Throwable $e ) {
+				$body = function_exists( 'strip_shortcodes' ) ? (string) strip_shortcodes( $pBody ) : $pBody;
+			} finally {
+				while ( ob_get_level() > $obLevel ) {
+					ob_end_clean();
+				}
+				if ( $hadGlobalPost ) {
+					$GLOBALS['post'] = $savedGlobalPost;
+				} else {
+					unset( $GLOBALS['post'] );
+				}
+			}
+		}
+
+		// Bail out cleanly for custom PHP template pages or empty/SKU-only bodies so real coverage is never clobbered.
+		$bodySegments = self::scanHtmlSegments( $body );
+		if ( empty( $bodySegments ) ) {
+			return '';
+		}
+
+		$headHtml = ( '' !== $rmTitle ? '<title>' . esc_html( $rmTitle ) . '</title>' : '' )
+			. ( '' !== $rmDesc ? '<meta name="description" content="' . esc_attr( $rmDesc ) . '">' : '' );
+		$h1Html   = ( '' !== $pTitle && ! self::isPostTitleHidden( $postId, $body ) )
+			? '<h1>' . esc_html( $pTitle ) . '</h1>'
+			: '';
+
+		return '<!doctype html><html><head>' . $headHtml . '</head><body>' . $h1Html . $body . '</body></html>';
+	}
+
+	/**
+	 * Recalculate real post coverage locally on save/update (zero network latency) and persist into `coverage.php`.
+	 * Ensures heavily edited pages immediately drop back behind the 95% Indexation Gate while minor edits
+	 * keeping >= 95% stay indexed without false-positive de-indexation.
+	 *
+	 * @param object            $post  WP_Post object.
+	 * @param array<int,string> $langs Target languages (empty = all configured target languages).
+	 * @return array<string,array<string,mixed>> Per-language coverage status map.
+	 */
+	public static function recalcPostCoverageLocal( $post, array $langs = array() ): array {
+		if ( ! is_object( $post ) || empty( $post->ID ) ) {
+			return array();
+		}
+		$postId = (int) $post->ID;
+		$langs  = $langs ? $langs : Options::targetLangs();
+		if ( empty( $langs ) ) {
+			return array();
+		}
+		$localHtml = self::buildLocalPostHtml( $post );
+		if ( '' === trim( $localHtml ) ) {
+			return array();
+		}
+		$bundle = self::extractBundle( $postId, '', $langs, $localHtml );
+		return isset( $bundle['lang_status'] ) && is_array( $bundle['lang_status'] ) ? $bundle['lang_status'] : array();
 	}
 
 	/**

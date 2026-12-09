@@ -2,6 +2,23 @@
 
 All notable changes to **EvolutionTranslate** are documented in this file.
 
+## [1.1.0] - 2026-12-09
+
+### Added
+- **Zero-API-Key Mode A Untranslated Change Email Digest (`Notifier`, `Options`, `Admin`, `Rest`, `admin.js`)**:
+  - User-selectable trigger rhythm in Tab 5: **Daily Summary (`daily`, default)**, **30-Min Trailing Debounce (`debounce_30m`)**, or **Off (`off`)**.
+  - Defaults to WordPress site `admin_email` when custom recipient field is empty (supports comma-separated multi-recipient lists) and adds a **「发送测试邮件」** live SMTP verification button (`POST /wp-json/evolutiontranslate/v1/notify/test`).
+  - **Self-Healing Silence**: Re-checks `QueueWorker::getPendingSummary()` right before sending—if the user's local AI scheduled task already translated and drained the queue, no email is sent.
+  - **Zero Secret Leakage**: HTML digest embeds a copy-ready incremental AI prompt pointing to `/queue/pending` without ever placing `X-EvolutionTranslate-Key` in plaintext email bodies.
+- **Millisecond Incremental Heartbeat API (`Rest`, `QueueWorker`)**: Added `GET /wp-json/evolutiontranslate/v1/queue/pending` grouped by `post_id` (zero DOM scan) and updated Mode A takeover prompt so the first AI session can directly register a lightweight local recurring check.
+- **WP Admin Visibility (`Admin`)**: Added O(1) **「多语言状态」** coverage column (`coverage.php` in memory, zero extra SQL) across Posts, Pages, and public CPT list screens, plus a live pending-count badge and quick submenu in the WP Top Admin Bar.
+
+### Fixed & Improved
+- **Real-Time Coverage Recalc on Edited Pages (`DomExtractor`, `QueueWorker`)**: `QueueWorker::onSavePost()` now calls `DomExtractor::recalcPostCoverageLocal()` (zero HTTP loopback, output-buffer isolated for Gutenberg REST safety) to immediately recompute per-language coverage into `coverage.php`—heavily edited pages (< 95%) immediately drop back behind `noindex, follow`, while minor edits (>= 95%) stay indexed without false de-indexation, and only dirty languages are queued and cache-purged. Custom PHP template empty-body pages, SKU-only titles (`total === 0`), GeneratePress/theme hidden-title pages, inline `<h1>` bodies, and unresolved Rank Math `%title%` template variables are handled safely without false `0%` or `100%` overwrites.
+- **Ghost Alert Prevention & Upgrade Cron Sync (`QueueWorker`, `Plugin`, `uninstall.php`)**: Hooked `transition_post_status`, `wp_trash_post`, and `before_delete_post` (plus `LEFT JOIN` ghost pruning and true untruncated totals in `getPendingSummary()` filtered strictly by active `target_langs`), synced `QueueWorker::scheduleCron()` + `Notifier::syncSchedule()` on plugin upgrades, and cleaned up notify cron hooks/state in `uninstall.php`.
+- **Precision Queue Draining & Edge Cache URL Reporting (`CacheBridge`, `Rest`, `QueueWorker`)**: `POST /push` now marks a `(post_id, lang)` queue row `done` only when coverage passes the gate or `total > 0 && dirty_count === 0` (preventing chunked/partial pushes from draining unfinished work), `GET /batches` self-heals pending rows when live extraction confirms `total > 0 && dirty_count === 0`, Mode B `processTick()` re-verifies full-page coverage via `extractBundle()`, and `CacheBridge::purgePost()` fires `evot_after_purge_urls`, bridges optional `FeatherCache\Cloudflare::purgeUrls()`, and returns exact `purged_urls` in `POST /push`.
+- **Regression Coverage**: Expanded portable test suite to **223 assertions** covering real `bundle-{id}.php` snapshots, minor vs. heavy edits, empty-body custom templates, SKU-only 0-segment pages, hidden-title/Rank Math template variables, dynamic Gutenberg block exception/global-`$post`/OB isolation, revert-to-clean queue self-healing, Mode B active-language filtering & incomplete-LLM retry protection, invalid test email HTTP 400 validation (JSON & form-encoded), untruncated queue summaries, partial-push queue retention, and `GET /batches` queue self-healing.
+
 ## [1.0.10] - 2026-12-08
 
 ### Fixed

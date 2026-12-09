@@ -14,6 +14,8 @@ $evot_opts = get_option( 'evolution_translate_settings', array() );
 $evot_wipe = is_array( $evot_opts ) && ! empty( $evot_opts['wipe_on_uninstall'] );
 
 wp_clear_scheduled_hook( 'evot_queue_cron_tick' );
+wp_clear_scheduled_hook( 'evot_notify_debounce' );
+wp_clear_scheduled_hook( 'evot_notify_daily' );
 delete_site_transient( 'evolutiontranslate_github_release' );
 
 if ( $evot_wipe ) {
@@ -25,6 +27,7 @@ if ( $evot_wipe ) {
 	delete_option( 'evolution_translate_settings' );
 	delete_option( 'evolution_translate_snapshot' );
 	delete_option( 'evot_db_version' );
+	delete_option( 'evot_notify_state' );
 	$wpdb->query( "DELETE FROM {$wpdb->postmeta} WHERE meta_key LIKE '_evot_%'" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 
 	$evot_cache = WP_CONTENT_DIR . '/cache/evolution-translate';

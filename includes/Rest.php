@@ -54,7 +54,7 @@ final class Rest {
 	}
 
 	/**
-	 * Register all 15 REST endpoints.
+	 * Register all 17 REST endpoints.
 	 */
 	public static function registerRoutes(): void {
 		$auth = array( __CLASS__, 'checkAuth' );
@@ -158,6 +158,26 @@ final class Rest {
 
 		register_rest_route(
 			self::NS,
+			'/queue/pending',
+			array(
+				'methods'             => 'GET',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'getQueuePending' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/notify/test',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'postNotifyTest' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
 			'/queue/enqueue',
 			array(
 				'methods'             => 'POST',
@@ -238,6 +258,8 @@ final class Rest {
 				'indexation_gate' => (int) Options::get( 'indexation_gate_pct', 95 ),
 				'llm_configured'  => LlmClient::isConfigured(),
 				'evolution_cache' => CacheBridge::isEvolutionCacheActive(),
+				'notify_mode'     => (string) Options::get( 'notify_mode', 'daily' ),
+				'pending_posts'   => QueueWorker::countPendingPosts(),
 				'stats'           => BundleStore::stats(),
 			),
 			200
@@ -385,9 +407,18 @@ final class Rest {
 			);
 		}
 
-		$bundles = array();
+		$bundles      = array();
+		$clearedQueue = false;
 		foreach ( $postIds as $pid ) {
-			$b = DomExtractor::extractBundle( (int) $pid, '', $targets );
+			$pid = (int) $pid;
+			$b   = DomExtractor::extractBundle( $pid, '', $targets );
+			foreach ( $b['lang_status'] as $lc => $st ) {
+				if ( (int) ( $st['total'] ?? 0 ) > 0 && 0 === (int) ( $st['dirty_count'] ?? 0 ) ) {
+					if ( QueueWorker::markPostLangDone( $pid, (string) $lc ) > 0 ) {
+						$clearedQueue = true;
+					}
+				}
+			}
 			if ( $onlyDirty ) {
 				$hasDirty = false;
 				foreach ( $b['lang_status'] as $st ) {
@@ -404,6 +435,10 @@ final class Rest {
 			if ( count( $bundles ) >= $limit ) {
 				break;
 			}
+		}
+
+		if ( $clearedQueue && QueueWorker::countPendingPosts( true ) === 0 && class_exists( __NAMESPACE__ . '\\Notifier' ) ) {
+			Notifier::onQueueDrained();
 		}
 
 		$rules = array();
@@ -507,13 +542,12 @@ final class Rest {
 	 *  - Multi-page/multi-lang batch: `{batches: [{lang: "es", post_id: 12, segments: [...]}]}`
 	 */
 	public static function postPush( \WP_REST_Request $request ): \WP_REST_Response {
-		global $wpdb;
 		$data    = (array) $request->get_json_params();
 		$batches = isset( $data['batches'] ) && is_array( $data['batches'] ) ? $data['batches'] : array( $data );
-		$qTbl    = $wpdb->prefix . 'evot_queue';
 
-		$totalSaved = 0;
-		$results    = array();
+		$totalSaved     = 0;
+		$results        = array();
+		$allPurgedUrls  = array();
 
 		foreach ( $batches as $b ) {
 			if ( ! is_array( $b ) ) {
@@ -540,20 +574,18 @@ final class Rest {
 				$covInfo = $recheck['lang_status'][ $lang ] ?? array();
 			}
 
+			$purgedUrls = array();
 			if ( $postId > 0 ) {
-				$wpdb->update(
-					$qTbl,
-					array(
-						'status'     => 'done',
-						'last_error' => null,
-						'updated_at' => current_time( 'mysql' ),
-					),
-					array(
-						'post_id' => $postId,
-						'lang'    => $lang,
-					)
-				);
-				CacheBridge::purgePost( $postId, array( $lang ) );
+				$canMarkDone = empty( $covInfo )
+					|| ! empty( $covInfo['indexable'] )
+					|| ( (int) ( $covInfo['total'] ?? 0 ) > 0 && 0 === (int) ( $covInfo['dirty_count'] ?? 0 ) );
+				if ( $canMarkDone ) {
+					QueueWorker::markPostLangDone( $postId, $lang );
+				}
+				$purgedUrls = CacheBridge::purgePost( $postId, array( $lang ) );
+				foreach ( $purgedUrls as $pu ) {
+					$allPurgedUrls[] = $pu;
+				}
 			} else {
 				CacheBridge::purgeAll();
 			}
@@ -564,13 +596,20 @@ final class Rest {
 				'saved'          => $res['saved'],
 				'skipped_locked' => $res['skipped_locked'],
 				'coverage'       => $covInfo,
+				'purged_urls'    => $purgedUrls,
 			);
+		}
+
+		// If the queue is now fully cleared, reset pending email debounce state cleanly.
+		if ( QueueWorker::countPendingPosts( true ) === 0 && class_exists( __NAMESPACE__ . '\\Notifier' ) ) {
+			Notifier::onQueueDrained();
 		}
 
 		return new \WP_REST_Response(
 			array(
 				'ok'          => true,
 				'total_saved' => $totalSaved,
+				'purged_urls' => array_values( array_unique( $allPurgedUrls ) ),
 				'results'     => $results,
 			),
 			200
@@ -628,6 +667,41 @@ final class Rest {
 			$out[]        = $r;
 		}
 		return new \WP_REST_Response( array( 'ok' => true, 'items' => $out ), 200 );
+	}
+
+	/**
+	 * 10b) GET `/queue/pending`: Millisecond-fast incremental heartbeat for scheduled AI agents (Mode A).
+	 * Returns grouped pending posts + missing languages without scanning full-site DOM.
+	 */
+	public static function getQueuePending( \WP_REST_Request $request ): \WP_REST_Response {
+		$limit   = max( 1, min( 500, (int) ( $request->get_param( 'limit' ) ?: 100 ) ) );
+		$summary = QueueWorker::getPendingSummary( $limit );
+		return new \WP_REST_Response(
+			array(
+				'ok'            => true,
+				'site_url'      => home_url( '/' ),
+				'source_lang'   => Router::sourceLang(),
+				'target_langs'  => Options::targetLangs(),
+				'pending_posts' => (int) $summary['pending_posts'],
+				'pending_jobs'  => (int) $summary['pending_jobs'],
+				'digest_hash'   => (string) $summary['digest_hash'],
+				'items'         => $summary['items'],
+			),
+			200
+		);
+	}
+
+	/**
+	 * 10c) POST `/notify/test`: Send a live test email to verify site SMTP / `wp_mail()` delivery.
+	 */
+	public static function postNotifyTest( \WP_REST_Request $request ): \WP_REST_Response {
+		$data = (array) $request->get_json_params();
+		if ( empty( $data ) ) {
+			$data = (array) $request->get_body_params();
+		}
+		$email = isset( $data['email'] ) ? (string) $data['email'] : (string) $request->get_param( 'email' );
+		$res   = Notifier::sendTestEmail( $email );
+		return new \WP_REST_Response( $res, ! empty( $res['ok'] ) ? 200 : 400 );
 	}
 
 	/**

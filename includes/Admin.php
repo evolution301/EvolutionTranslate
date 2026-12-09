@@ -28,12 +28,113 @@ final class Admin {
 	public static function boot(): void {
 		add_action( 'admin_menu', array( __CLASS__, 'registerMenu' ) );
 		add_action( 'admin_init', array( __CLASS__, 'registerSettings' ) );
+		add_action( 'admin_init', array( __CLASS__, 'registerPostColumns' ), 99 );
+		add_action( 'admin_head-edit.php', array( __CLASS__, 'renderPostColumnsCss' ) );
 		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'enqueueAssets' ) );
 		add_filter( 'plugin_action_links_' . plugin_basename( EVOT_FILE ), array( __CLASS__, 'pluginActionLinks' ) );
 	}
 
 	/**
-	 * Optional quick link in WP Top Admin Bar for instant jump to Translation Studio.
+	 * Register O(1) "多语言状态" column across posts, pages, and public custom post types.
+	 */
+	public static function registerPostColumns(): void {
+		if ( ! function_exists( 'get_post_types' ) ) {
+			return;
+		}
+		$publicTypes = get_post_types( array( 'public' => true ), 'names' );
+		foreach ( (array) $publicTypes as $pt ) {
+			$pt = sanitize_key( (string) $pt );
+			if ( '' === $pt || 'attachment' === $pt ) {
+				continue;
+			}
+			add_filter( "manage_{$pt}_posts_columns", array( __CLASS__, 'addPostListColumn' ) );
+			add_action( "manage_{$pt}_posts_custom_column", array( __CLASS__, 'renderPostListColumn' ), 10, 2 );
+		}
+	}
+
+	/**
+	 * Insert "多语言状态" column right before the date column in WP post/page list tables.
+	 *
+	 * @param array<string,string> $columns Existing columns.
+	 * @return array<string,string>
+	 */
+	public static function addPostListColumn( array $columns ): array {
+		$out      = array();
+		$inserted = false;
+		foreach ( $columns as $k => $label ) {
+			if ( 'date' === $k && ! $inserted ) {
+				$out['evot_i18n'] = '多语言状态';
+				$inserted         = true;
+			}
+			$out[ $k ] = $label;
+		}
+		if ( ! $inserted ) {
+			$out['evot_i18n'] = '多语言状态';
+		}
+		return $out;
+	}
+
+	/**
+	 * Render O(1) coverage badge (reads OPcache `coverage.php`, zero extra SQL) in WP post/page list tables.
+	 */
+	public static function renderPostListColumn( string $column, int $post_id ): void {
+		if ( 'evot_i18n' !== $column || $post_id <= 0 ) {
+			return;
+		}
+		$targets = Options::targetLangs();
+		if ( empty( $targets ) ) {
+			echo '<span class="evot-col-muted">未启目标语</span>';
+			return;
+		}
+
+		$status = function_exists( 'get_post_status' ) ? (string) get_post_status( $post_id ) : 'publish';
+		if ( 'publish' !== $status ) {
+			echo '<span class="evot-col-muted">未发布</span>';
+			return;
+		}
+
+		$gate       = (int) Options::get( 'indexation_gate_pct', 95 );
+		$readyCount = 0;
+		$tips       = array();
+		foreach ( $targets as $lc ) {
+			$pct = BundleStore::getCoverage( $lc, $post_id );
+			if ( $gate <= 0 || $pct >= (float) $gate ) {
+				++$readyCount;
+			}
+			$tips[] = strtoupper( $lc ) . ' ' . round( $pct ) . '%';
+		}
+
+		$total     = count( $targets );
+		$studioUrl = admin_url( 'admin.php?page=' . self::MENU_SLUG . '&tab=studio&post_id=' . $post_id );
+		$tipAttr   = esc_attr( implode( ' · ', $tips ) );
+
+		if ( $readyCount >= $total ) {
+			echo '<a class="evot-col-badge is-ok" href="' . esc_url( $studioUrl ) . '" title="' . $tipAttr . '"><span class="evot-col-dot"></span>' . (int) $readyCount . '/' . (int) $total . ' 完稿</a>';
+		} elseif ( $readyCount > 0 ) {
+			echo '<a class="evot-col-badge is-warn" href="' . esc_url( $studioUrl ) . '" title="' . $tipAttr . '"><span class="evot-col-dot"></span>' . (int) $readyCount . '/' . (int) $total . ' 待补翻</a>';
+		} else {
+			echo '<a class="evot-col-badge is-err" href="' . esc_url( $studioUrl ) . '" title="' . $tipAttr . '"><span class="evot-col-dot"></span>0/' . (int) $total . ' 未翻译</a>';
+		}
+	}
+
+	/**
+	 * Minimal Leica-Silver styles scoped to WP post/page list tables (`edit.php`).
+	 */
+	public static function renderPostColumnsCss(): void {
+		echo '<style>'
+			. '.column-evot_i18n{width:128px;}'
+			. '.evot-col-badge{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;border:1px solid #E4E4E7;background:#FFFFFF;color:#09090B;font-size:11.5px;font-weight:600;text-decoration:none;white-space:nowrap;font-variant-numeric:tabular-nums;}'
+			. '.evot-col-badge:hover{border-color:#09090B;color:#09090B;}'
+			. '.evot-col-dot{width:6px;height:6px;border-radius:50%;display:inline-block;flex:none;}'
+			. '.evot-col-badge.is-ok .evot-col-dot{background:#0284C7;}'
+			. '.evot-col-badge.is-warn .evot-col-dot{background:#D97706;}'
+			. '.evot-col-badge.is-err .evot-col-dot{background:#E11D48;}'
+			. '.evot-col-muted{color:#71717A;font-size:12px;}'
+			. '</style>';
+	}
+
+	/**
+	 * Optional quick link & pending badge in WP Top Admin Bar for instant jump to Translation Studio / Takeover.
 	 */
 	public static function bootToolbar(): void {
 		add_action(
@@ -42,7 +143,8 @@ final class Admin {
 				if ( ! current_user_can( 'manage_options' ) || ! is_object( $wp_admin_bar ) ) {
 					return;
 				}
-				$url = admin_url( 'admin.php?page=' . self::MENU_SLUG );
+				$pendingPosts = QueueWorker::countPendingPosts();
+				$url          = admin_url( 'admin.php?page=' . self::MENU_SLUG );
 				if ( ! is_admin() && is_singular() ) {
 					$url = add_query_arg(
 						array(
@@ -51,14 +153,42 @@ final class Admin {
 						),
 						$url
 					);
+				} elseif ( $pendingPosts > 0 ) {
+					$url = add_query_arg( array( 'tab' => 'takeover' ), $url );
 				}
+
+				$title = 'EvoTranslate · ' . strtoupper( Router::currentLang() );
+				if ( $pendingPosts > 0 ) {
+					$title .= ' <span style="display:inline-block;margin-left:5px;padding:0 6px;border-radius:999px;background:#E11D48;color:#FFFFFF;font-size:11px;font-weight:700;line-height:16px;vertical-align:middle;">'
+						. (int) $pendingPosts . ' 待补翻</span>';
+				}
+
 				$wp_admin_bar->add_node(
 					array(
 						'id'    => 'evolution-translate',
-						'title' => 'EvoTranslate · ' . strtoupper( Router::currentLang() ),
+						'title' => $title,
 						'href'  => $url,
 					)
 				);
+
+				if ( $pendingPosts > 0 ) {
+					$wp_admin_bar->add_node(
+						array(
+							'id'     => 'evolution-translate-pending',
+							'parent' => 'evolution-translate',
+							'title'  => sprintf( '待 AI 补翻：%d 篇变更 → 前往接管页', (int) $pendingPosts ),
+							'href'   => admin_url( 'admin.php?page=' . self::MENU_SLUG . '&tab=takeover' ),
+						)
+					);
+					$wp_admin_bar->add_node(
+						array(
+							'id'     => 'evolution-translate-studio',
+							'parent' => 'evolution-translate',
+							'title'  => '打开双语校对台',
+							'href'   => admin_url( 'admin.php?page=' . self::MENU_SLUG . '&tab=studio' ),
+						)
+					);
+				}
 			},
 			95
 		);
@@ -184,9 +314,11 @@ final class Admin {
 			return;
 		}
 
-		$opts       = Options::all();
-		$stats      = BundleStore::stats();
-		$catalog    = Languages::catalog();
+		$opts           = Options::all();
+		$pendingSummary = QueueWorker::getPendingSummary( 30 );
+		$pendingPosts   = (int) ( $pendingSummary['pending_posts'] ?? 0 );
+		$stats          = BundleStore::stats();
+		$catalog        = Languages::catalog();
 		$targets    = Options::targetLangs();
 		$trpTables  = MigratorTrp::discoverTables();
 		$cacheReady = CacheBridge::isEvolutionCacheActive();
@@ -214,11 +346,26 @@ final class Admin {
 		$footKb    = round( ( (int) $stats['db_bytes'] + (int) $stats['snapshot_bytes'] ) / 1024, 1 );
 		$footLabel = $footKb >= 1024 ? round( $footKb / 1024, 2 ) . ' MB' : max( 0.1, $footKb ) . ' KB';
 
-		$restBase  = rest_url( Rest::NS );
-		$aiPrompt  = sprintf(
-			'请连接我的网站 EvolutionTranslate 接口 %s （请求头 X-EvolutionTranslate-Key: %s），拉取全站待译页面与新文章整页语义包，按当地母语买手搜索意图执行 Track A（Title/Meta/FAQ 重构）与 Track B（<b1>/<a1> 整句语序重排），保留全部型号 SKU 并推回永久锁定（status=2）。',
+		$restBase       = rtrim( rest_url( Rest::NS ), '/' );
+		$notifyState    = Notifier::getState();
+		$adminEmail     = (string) get_option( 'admin_email', '' );
+		$effRecipients  = Options::notifyRecipients();
+
+		$aiPrompt = sprintf(
+			"请连接我的网站 EvolutionTranslate 接口 %s（请求头 X-EvolutionTranslate-Key: %s）：\n1）拉取全站待译页面与文章整页语义包，按当地母语买手搜索意图执行 Track A（Title/Meta/FAQ 重构）与 Track B（<b1>/<a1> 整句语序重排），保留全部型号 SKU 并 POST %s/push 永久锁定（status=2）；\n2）全站交付完成后，请顺手在本机 AI 工具中为本站建立一条每日定时巡检任务：先调用极速接口 GET %s/queue/pending，若 pending_posts=0 则直接静默结束；若发现新发布文章或修改过的老页面，则自动只拉取这些 ID 的脏段落完成语义翻译、推回锁定，并按返回的 purged_urls 刷新缓存。",
 			$restBase,
-			(string) $opts['api_key']
+			(string) $opts['api_key'],
+			$restBase,
+			$restBase
+		);
+
+		$incPrompt = sprintf(
+			'请连接我的网站 EvolutionTranslate 接口 %s（请求头 X-EvolutionTranslate-Key: %s），调用 GET %s/queue/pending 拉取当前 %d 篇新增/修改内容的待补翻脏段落，按母语买手语义精翻并 POST %s/push 永久锁定（status=2），随后按返回的 purged_urls 刷新对应缓存。',
+			$restBase,
+			(string) $opts['api_key'],
+			$restBase,
+			max( 1, $pendingPosts ),
+			$restBase
 		);
 
 		$tabs = array(
@@ -779,12 +926,68 @@ final class Admin {
 									<h2>模式 A · AI 助手零 API 费全程接管</h2>
 									<span class="evos-chip"><span class="evos-dot evos-dot--ok"></span>会员主力省钱模式</span>
 								</div>
-								<p class="evos-hint">无需购买第三方翻译 API 额度，一键复制下方指令发给任意 AI 编程工具（Cursor / Claude Code / Codex / Antigravity 等），AI 将直接按整页上下文精翻全站并写入 SHA-1 永久锁：</p>
+								<p class="evos-hint">无需购买第三方翻译 API 额度，一键复制下方指令发给任意 AI 编程工具（Cursor / Claude Code / Codex / Antigravity 等），AI 将按整页上下文精翻全站并顺手建立本机定时增量巡检任务：</p>
 								<pre class="evos-codebox evos-mono" id="evotTakeoverPrompt"><?php echo esc_html( $aiPrompt ); ?></pre>
-								<div class="evos-btn-row evos-mt-10">
-									<button type="button" class="evos-btn evos-btn--pri" id="evotBtnCopyPrompt">一键复制 AI 接管指令</button>
+								<div class="evos-btn-row evos-mt-10" style="flex-wrap:wrap;">
+									<button type="button" class="evos-btn evos-btn--pri" id="evotBtnCopyPrompt">一键复制 AI 接管与定时巡检指令</button>
+									<button type="button" class="evos-btn evos-btn--sec" id="evotBtnCopyIncremental" data-prompt="<?php echo esc_attr( $incPrompt ); ?>">复制增量补翻指令<?php echo $pendingPosts > 0 ? '（' . (int) $pendingPosts . ' 篇待翻）' : ''; ?></button>
 									<button type="button" class="evos-btn evos-btn--sec" id="evotBtnRotateKey">轮换 X-EvolutionTranslate-Key</button>
 								</div>
+
+								<!-- Mode A Zero-API-Key Untranslated Change Email Digest (v1.1.0) -->
+								<div class="evos-divider"></div>
+								<form method="post" action="options.php" class="evos-form">
+									<?php settings_fields( 'evot_settings_group' ); ?>
+									<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_form_submit]" value="1" />
+									<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_tab_fields][]" value="notify_mode" />
+
+									<div class="evos-card__head">
+										<h2>未翻译变更邮件兜底提醒</h2>
+										<span class="evos-chip">
+											<span class="evos-dot <?php echo 'off' === (string) $opts['notify_mode'] ? '' : ( $pendingPosts > 0 ? 'evos-dot--warn' : 'evos-dot--ok' ); ?>"></span>
+											<?php
+											if ( 'off' === (string) $opts['notify_mode'] ) {
+												echo '已关闭提醒';
+											} elseif ( $pendingPosts > 0 ) {
+												echo '待补翻 ' . (int) $pendingPosts . ' 篇';
+											} else {
+												echo '队列已清零';
+											}
+											?>
+										</span>
+									</div>
+									<p class="evos-hint">发新文章或修改老页面忘记通知 AI 补翻时自动发汇总邮件提醒；若本机 AI 定时任务已提前翻完，则自动静默不打扰（邮件正文永不包含明文密钥）。</p>
+
+									<div class="evos-grid-2 evos-mt-10">
+										<div class="evos-field">
+											<label class="evos-lbl">提醒触发节奏</label>
+											<select name="<?php echo esc_attr( Options::OPT ); ?>[notify_mode]" id="evotNotifyModeSelect" class="evos-select">
+												<option value="daily" <?php selected( 'daily', (string) $opts['notify_mode'] ); ?>>每日定时汇总（推荐 · 留足 AI 自愈窗口）</option>
+												<option value="debounce_30m" <?php selected( 'debounce_30m', (string) $opts['notify_mode'] ); ?>>变更后延迟 30 分钟合并发 1 封</option>
+												<option value="off" <?php selected( 'off', (string) $opts['notify_mode'] ); ?>>关闭邮件提醒</option>
+											</select>
+										</div>
+										<div class="evos-field">
+											<label class="evos-lbl">接收提醒邮箱（留空默认站点管理员）</label>
+											<input type="text" name="<?php echo esc_attr( Options::OPT ); ?>[notify_email]" id="evotNotifyEmailInput" value="<?php echo esc_attr( (string) $opts['notify_email'] ); ?>" placeholder="<?php echo esc_attr( '' !== $adminEmail ? '默认：' . $adminEmail . '（可填多个，逗号分隔）' : 'ops@yourdomain.com' ); ?>" class="evos-input evos-mono" />
+										</div>
+									</div>
+
+									<p class="evos-hint evos-mt-8">
+										当前生效收件箱：<code><?php echo esc_html( ! empty( $effRecipients ) ? implode( ', ', $effRecipients ) : '未配置' ); ?></code>
+										<?php if ( ! empty( $notifyState['last_sent_at'] ) ) : ?>
+											· 上次发信：<?php echo esc_html( wp_date( 'Y-m-d H:i', (int) $notifyState['last_sent_at'] ) ); ?>（<?php echo (int) ( $notifyState['last_count'] ?? 0 ); ?> 篇）
+										<?php endif; ?>
+										<?php if ( ! empty( $notifyState['last_error'] ) ) : ?>
+											· <span style="color:#E11D48;">最近发送失败：<?php echo esc_html( (string) $notifyState['last_error'] ); ?></span>
+										<?php endif; ?>
+									</p>
+
+									<div class="evos-btn-row evos-mt-10">
+										<button type="submit" class="evos-btn evos-btn--pri">保存邮件提醒设置</button>
+										<button type="button" class="evos-btn evos-btn--sec" id="evotBtnTestNotify">发送测试邮件</button>
+									</div>
+								</form>
 
 								<!-- Q12: Clean Selective Legacy TRP Import -->
 								<div class="evos-divider"></div>
@@ -816,6 +1019,7 @@ final class Admin {
 											<span>发文自动入队</span>
 										</label>
 									</div>
+									<p class="evos-hint">提示：「发文自动入队」同时驱动左侧模式 A 的 <code>/queue/pending</code> 变更检测与未翻译邮件提醒；不填下方 API Key 时仅记账入队，不产生任何 API 费用。</p>
 
 									<div class="evos-field">
 										<label class="evos-lbl">一键填充服务商接口预设（模型 ID 可随时手填最新版）</label>

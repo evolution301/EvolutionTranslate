@@ -3,7 +3,7 @@
  * Plugin Name:       EvolutionTranslate
  * Plugin URI:        https://github.com/evolution301/EvolutionTranslate
  * Description:       AI 原生整页语义多语言引擎（O(1) 编译态快照零慢查询 + <b1>/<a1> 块级语序重排 + 95% 完稿收录门禁 + SHA-1 静态页永久锁 + 日更文章异步队列 + 开放 AI 接管 REST API + EvolutionCache 联动）。
- * Version:           1.0.10
+ * Version:           1.1.0
  * Update URI:        https://github.com/evolution301/EvolutionTranslate
  * Requires at least: 5.8
  * Requires PHP:      7.4
@@ -17,7 +17,7 @@ namespace EvolutionTranslate {
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'EVOT_VERSION', '1.0.10' );
+define( 'EVOT_VERSION', '1.1.0' );
 define( 'EVOT_FILE', __FILE__ );
 define( 'EVOT_DIR', __DIR__ . '/' );
 define( 'EVOT_CACHE_DIR', WP_CONTENT_DIR . '/cache/evolution-translate/' );
@@ -34,6 +34,7 @@ require_once EVOT_DIR . 'includes/SeoHead.php';
 require_once EVOT_DIR . 'includes/FormBridge.php';
 require_once EVOT_DIR . 'includes/FrontendSwitcher.php';
 require_once EVOT_DIR . 'includes/LlmClient.php';
+require_once EVOT_DIR . 'includes/Notifier.php';
 require_once EVOT_DIR . 'includes/QueueWorker.php';
 require_once EVOT_DIR . 'includes/MigratorTrp.php';
 require_once EVOT_DIR . 'includes/Rest.php';
@@ -50,10 +51,10 @@ final class Plugin {
 	 * Boot runtime hooks.
 	 */
 	public static function boot(): void {
-		if ( get_option( 'evot_db_version' ) !== EVOT_VERSION ) {
+		$needsUpgrade = ( get_option( 'evot_db_version' ) !== EVOT_VERSION );
+		if ( $needsUpgrade ) {
 			BundleStore::install();
 			Options::ensureDefaults();
-			update_option( 'evot_db_version', EVOT_VERSION, true );
 		}
 
 		CacheBridge::boot();
@@ -61,10 +62,17 @@ final class Plugin {
 		SeoHead::boot();
 		FormBridge::boot();
 		FrontendSwitcher::boot();
+		Notifier::boot();
 		QueueWorker::boot();
 		Rest::boot();
 		Updater::boot();
 		Admin::bootToolbar();
+
+		if ( $needsUpgrade ) {
+			QueueWorker::scheduleCron();
+			Notifier::syncSchedule();
+			update_option( 'evot_db_version', EVOT_VERSION, true );
+		}
 
 		if ( is_admin() ) {
 			Admin::boot();
@@ -81,6 +89,7 @@ final class Plugin {
 		BundleStore::ensureCacheDir();
 		CacheBridge::syncLangPrefixes();
 		QueueWorker::scheduleCron();
+		Notifier::syncSchedule();
 		update_option( 'evot_db_version', EVOT_VERSION, true );
 		flush_rewrite_rules( false );
 	}
@@ -90,6 +99,7 @@ final class Plugin {
 	 */
 	public static function deactivate(): void {
 		QueueWorker::unscheduleCron();
+		Notifier::unscheduleAll();
 		flush_rewrite_rules( false );
 	}
 }

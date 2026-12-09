@@ -83,6 +83,10 @@ final class Options {
 			'llm_api_key'             => '',
 			'queue_batch_size'        => 2,
 
+			// Mode A zero-API-key untranslated change email digest (v1.1.0).
+			'notify_mode'             => 'daily', // daily | debounce_30m | off
+			'notify_email'            => '',      // empty = auto fallback to WP site admin_email
+
 			// Lifecycle, updates & AI takeover key (Q6).
 			'cache_synergy'           => 1,
 			'github_updates'          => 1,
@@ -342,12 +346,61 @@ final class Options {
 			$clean['queue_batch_size'] = max( 1, min( 10, (int) $in['queue_batch_size'] ) );
 		}
 
+		if ( isset( $in['notify_mode'] ) && in_array( $in['notify_mode'], array( 'daily', 'debounce_30m', 'off' ), true ) ) {
+			$clean['notify_mode'] = $in['notify_mode'];
+		}
+		if ( isset( $in['notify_email'] ) ) {
+			$clean['notify_email'] = self::sanitizeEmailList( (string) $in['notify_email'] );
+		}
+
 		if ( empty( $clean['api_key'] ) || strlen( (string) $clean['api_key'] ) < 32 ) {
 			$clean['api_key'] = ! empty( $prev['api_key'] ) ? $prev['api_key'] : self::generateKey();
 		}
 
 		self::$cache = $clean;
 		return $clean;
+	}
+
+	/**
+	 * Normalize a comma/semicolon/newline-separated email list into valid unique addresses.
+	 */
+	public static function sanitizeEmailList( string $raw ): string {
+		$parts = preg_split( '/[\s,;]+/', trim( $raw ), -1, PREG_SPLIT_NO_EMPTY );
+		if ( ! is_array( $parts ) || empty( $parts ) ) {
+			return '';
+		}
+		$valid = array();
+		foreach ( $parts as $item ) {
+			$e  = function_exists( 'sanitize_email' ) ? sanitize_email( $item ) : filter_var( trim( $item ), FILTER_SANITIZE_EMAIL );
+			$ok = function_exists( 'is_email' ) ? (bool) is_email( $e ) : (bool) filter_var( $e, FILTER_VALIDATE_EMAIL );
+			if ( $ok && '' !== $e && ! in_array( strtolower( $e ), array_map( 'strtolower', $valid ), true ) ) {
+				$valid[] = $e;
+			}
+		}
+		return implode( ', ', $valid );
+	}
+
+	/**
+	 * Resolve effective alert recipient emails (custom `notify_email`, falling back to WP `admin_email`).
+	 *
+	 * @param string $override Optional comma-separated override list (e.g. for test email).
+	 * @return array<int,string>
+	 */
+	public static function notifyRecipients( string $override = '' ): array {
+		$hasOverride = '' !== trim( $override );
+		$raw         = $hasOverride ? $override : (string) self::get( 'notify_email', '' );
+		$clean       = self::sanitizeEmailList( $raw );
+		if ( '' === $clean ) {
+			if ( $hasOverride ) {
+				return array();
+			}
+			$adminEmail = (string) get_option( 'admin_email', '' );
+			$clean      = self::sanitizeEmailList( $adminEmail );
+		}
+		if ( '' === $clean ) {
+			return array();
+		}
+		return array_values( array_filter( array_map( 'trim', explode( ',', $clean ) ) ) );
 	}
 
 	/**

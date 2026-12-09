@@ -5,10 +5,25 @@
 [![Release](https://img.shields.io/github/v/release/evolution301/EvolutionTranslate?color=09090b)](https://github.com/evolution301/EvolutionTranslate/releases)
 [![WordPress](https://img.shields.io/badge/WordPress-5.8%2B-09090b)](https://wordpress.org/)
 [![PHP](https://img.shields.io/badge/PHP-7.4%2B-09090b)](https://www.php.net/)
-[![Tests](https://img.shields.io/badge/Assertions-154%20Passed-09090b)](#验证与开发)
+[![Tests](https://img.shields.io/badge/Assertions-223%20Passed-09090b)](#验证与开发)
 [![License](https://img.shields.io/badge/License-GPL--2.0--or--later-09090b)](./LICENSE)
 
-**核心一句话**：把传统多语言插件的“碎词机翻 + 大表慢查询 + 拖垮 Google 收录”彻底重写——**前台 `0` 次 SQL 查询、整句级母语语序重排、未满 `95%` 自动防收录保护、静态页一次精翻永久锁死、日更博客全自动翻译，并通过开放 REST API 原生支持任意 AI 编程工具（Cursor / Claude Code / Codex / Windsurf / ZCode / Antigravity 等）一键零 API 费远程接管。**
+**核心一句话**：把传统多语言插件的“碎词机翻 + 大表慢查询 + 拖垮 Google 收录”彻底重写——**前台 `0` 次 SQL 查询、整句级母语语序重排、未满 `95%` 自动防收录保护、静态页一次精翻永久锁死、日更博客全自动翻译，并通过开放 REST API 原生支持任意 AI 编程工具（Cursor / Claude Code / Codex / Windsurf / ZCode / Antigravity 等）一键零 API 费远程接管与每日定时增量巡检。**
+
+---
+
+## v1.1.0 更新说明（本次更新了什么 · 解决了什么痛点）
+
+1. **解决“老页面改稿后覆盖率失真、半成品误暴露给 Google”的隐患**：
+   - 编辑并保存已发布文章/页面时，`QueueWorker::onSavePost()` 现自动调用 `<5ms` 无回环本机覆盖率重算（`DomExtractor::recalcPostCoverageLocal()`）——**大改跌破 `95%` 立即重挂 `noindex, follow` 门禁**，小改仍 `≥95%` 保持收录不误伤，且只将真正变脏的语种送入待补翻队列；
+   - 专门兼容真实生产站点边界：自定义 PHP 模板空正文页不被误覆写为 `0%`、SKU-only 标题页不被误标 `100%`、GeneratePress 隐藏标题页/自带 `<h1>` 页与 Rank Math `%title%` 模板变量不再造成误降分，且渲染全程 `ob_start()` 隔离绝不污染 Gutenberg REST JSON。
+2. **解决“模式 A 零 API 费接管后发新文容易忘补翻”的痛点（定时巡检 + 自愈邮件兜底）**：
+   - 新增毫秒级增量心跳接口 **`GET /wp-json/evolutiontranslate/v1/queue/pending`**（零 DOM 扫描，按 `post_id` 聚合输出真实待翻总数与脏语种），并在后台 Tab 5 接管指令中原生引导 AI 顺手挂好每日增量定时巡检任务（`pending_posts = 0` 直接静默退出）；
+   - 新增 **未翻译变更邮件兜底提醒（`Notifier`）**：支持 **每日定时汇总（`daily`，默认） / 变更后 30 分钟合并聚合（`debounce_30m`） / 关闭（`off`）** 三档节奏，收件箱留空自动读取 WP 管理员邮箱（支持逗号多收件人），提供后台一键 **「发送测试邮件」**（`POST /notify/test`）实测 SMTP；**具备自愈静默机制**——发信前实时复查队列，若本机 AI 已提前翻完则自动不发邮件，且邮件正文永不包含明文密钥；
+   - 同步拦截幽灵告警：文章转草稿、进回收站或删除时自动清除 `wp_evot_queue` 待办行，并支持插件静默升级自动补齐定时任务。
+3. **补齐后台多语种状态全局可见性与精准 CDN 缓存联动**：
+   - 在 WordPress **文章 / 页面 / 自定义产品 CPT 列表页**新增 `O(1)` 内存直读的 **「多语言状态」** 徽章列（`完稿 / 待补翻 / 未翻译`），并在顶部 Admin Bar 显示实时待补翻篇数角标；
+   - `POST /push` 升级为**分段推送安全清队**（仅当页面达标或 `dirty_count === 0` 才标 `done`，避免分批推送中途丢队列）并返回精确 **`purged_urls`** 列表，同时触发 `evot_after_purge_urls` 与可选 Cloudflare 精准清缓存；`GET /batches` 发现已 100% 完稿页面时也会自动自愈清理残留队列。
 
 ---
 
@@ -41,9 +56,9 @@
 4. **静态页永久锁死 + 日更文章全自动**
    - **静态页 SHA-1 永久锁定**：首页、产品页、工厂页精翻锁死（`status=2`），原文不变永远不重复花钱重翻；
    - **日更文章异步队列**：发布新博客自动入队，后台静默按设定好的品牌人设与术语锁完成语义翻译，支持 **DeepSeek / Google Gemini / OpenAI / Anthropic Claude** 全系最新模型或任意 OpenAI 兼容接口（Qwen / Moonshot / OpenRouter / 硅基流动 / vLLM），**模型 ID 完全开放手填、永不锁死旧版本**。
-5. **开放 REST API，原生支持全系 AI Agent 一键接管（不绑死单一工具）**
-   - 内置 `14` 个受高熵密钥（`X-EvolutionTranslate-Key`）保护的标准 REST 接口（`/wp-json/evolutiontranslate/v1/*`）。
-   - **不限定任何单一客户端**：无论你用的是 **Cursor、Claude Code（CC）、OpenAI Codex、Windsurf、ZCode、DSH、Antigravity**，还是任何能发 HTTP 请求的 AI Agent / 自动化脚本，在后台直接复制一条接管指令发给它，即可全自动完成「整站体检 → 设定人设 → 分批整页语义精翻 → 锁死 `status=2` → 放行 `95%` 收录门禁 → 刷新缓存」全流程，**完全免额外翻译 API 费用**。
+5. **开放 REST API，原生支持全系 AI Agent 一键接管与定时增量巡检（不绑死单一工具）**
+   - 内置 `17` 个受高熵密钥（`X-EvolutionTranslate-Key`）保护的标准 REST 接口（`/wp-json/evolutiontranslate/v1/*`），涵盖毫秒级增量心跳 **`GET /queue/pending`**、单页精校 **`GET /inspector`** 与发信实测 **`POST /notify/test`**。
+   - **不限定任何单一客户端**：无论你用的是 **Cursor、Claude Code（CC）、OpenAI Codex、Windsurf、ZCode、DSH、Antigravity**，还是任何能发 HTTP 请求的 AI Agent / 自动化脚本，在后台直接复制一条接管指令发给它，即可全自动完成「整站体检 → 设定人设 → 分批整页语义精翻 → 锁死 `status=2` → 放行 `95%` 收录门禁 → 刷新缓存 → 挂好每日增量巡检」全流程，**完全免额外翻译 API 费用**；并内置自愈邮件兜底提醒防漏翻。
 6. **外贸独立站全链路转化细节拉满**
    - **20 种内置语种**（含 `ar / he / fa` 阿拉伯语、希伯来语、波斯语 RTL 从右到左自动切换 `<html lang dir="rtl">`）；
    - **5 套高定前端语言切换器 + 移动端独立展示位**：默认 `V1` `0px` 尖锐直角矢量国旗 + 大写语种码下拉；**桌面端与移动端解耦配置**，手机端可一键选择「① 顶部 Header 汉堡左侧自动挂载」或「② 左下角 / ③ 右下角仅移动端悬浮」（向上展开、适配 iPhone 安全区、避开右下角客服/返回顶部、桌面端零重复）；
@@ -104,8 +119,9 @@
 ### 第 3 步：选择翻译引擎 / 迁移旧站（Tab 5：`AI 接管 & 自动队列`）
 你可以按团队习惯自由选择以下 **两种模式（可同时配合使用）**：
 
-- **模式 1：AI Agent 一键远程接管（强烈推荐用于核心页面，零额外 API 费、不限工具）**
-  - 在 Tab 5 页面直接点击 **「一键复制 AI 接管指令」**（内含站点地址与 `X-EvolutionTranslate-Key`），粘贴发给你顺手的任意 AI 编程工具——**Cursor、Claude Code（CC）、Codex、Windsurf、ZCode、DSH、Antigravity** 等全系通用，即可全自动完成整站语义精翻、双轨 SEO 重写与 `95%` 门禁解锁。
+- **模式 1：AI Agent 一键远程接管 + 每日增量巡检 & 邮件兜底（强烈推荐，零额外 API 费、不限工具）**
+  - 在 Tab 5 页面直接点击 **「一键复制 AI 接管与定时巡检指令」**（内含站点地址与 `X-EvolutionTranslate-Key`），粘贴发给你顺手的任意 AI 编程工具——**Cursor、Claude Code（CC）、Codex、Windsurf、ZCode、DSH、Antigravity** 等全系通用，即可全自动完成整站语义精翻、双轨 SEO 重写与 `95%` 门禁解锁，并建立每日调用 `GET /queue/pending` 的轻量增量巡检任务；
+  - 同卡片下方可按需调整 **「未翻译变更邮件兜底提醒」**（默认 **每日定时汇总**，可选 **变更后 30 分钟聚合** 或 **关闭**），点击 **「发送测试邮件」** 即可验证站点 SMTP；若 AI 定时任务已提前翻完，则自动静默不打扰。
 - **模式 2：内置大模型异步自动队列（推荐用于每日新发博客自动翻译）**
   - 选择主流服务商预设（**DeepSeek** / **Google Gemini** / **OpenAI** / **Anthropic Claude**）或接入任意 **OpenAI 兼容接口**；**模型名称（Model ID）完全开放手填**，按各家最新线上模型随时替换（如 `deepseek-flash` / `deepseek-chat`、最新 Gemini Flash、GPT、Claude 等），不被旧版本号写死；
   - 填入 API Key → 点击 **「测试连通性」** → 勾选监听范围（**文章 `post` / 页面 `page` / 自定义产品 CPT**）并开启 **「发文自动入队」**；若是老站存量页面，直接点 **「一键存量未满 95% 入队」** 即可自动跳过已完稿页、零重复计费地把全站待译内容静默跑完并刷新缓存。
@@ -124,23 +140,28 @@
 - 左侧选页面与语种，中间看英文原文，右侧直接改译文并自动升为 **`status=2` 永久锁死**（后续自动队列绝不覆盖人工定稿）；
 - **按页媒体/PDF 覆盖**：如果俄语站或阿语站需要换不同语言的规格书 PDF、带文字 Banner 图，可直接在校对台为该语种单独指定替换媒体 URL。
 
-### 3. 配合全系 AI Agent 远程接管（开放 REST API 全景）
+### 3. 配合全系 AI Agent 远程接管（开放 17 个 REST API 全景）
 所有接口统一挂在 `/wp-json/evolutiontranslate/v1/`，通过请求头 `X-EvolutionTranslate-Key: <你的密钥>` 鉴权，**Cursor、Claude Code（CC）、Codex、Windsurf、ZCode、DSH、Antigravity** 及任意自定义脚本均可直接调用：
 
-| 接口 | 方法 | 作用 |
-|---|---|---|
-| `/status` | `GET` | 读取全站语种、95% 门禁覆盖率、快照数与队列状态 |
-| `/settings` | `GET` / `POST` | 读写品牌行业人设、禁译词锁与门禁阈值 |
-| `/profile/detect` | `POST` | 自动扫描首页 / About / Contact 生成品牌人设与合并术语锁（零 API 费，可选 `use_llm` 与 `apply`） |
-| `/pages` | `GET` | 列出各页面在指定语种下的覆盖率与索引放行状态 |
-| `/batches` | `GET` | 按页拉取整页语义包（含 Track A SEO + Track B `<b1>/<a1>` 块级正文） |
-| `/push` | `POST` | 批量推回译文（传 `status: 2` 永久锁死），自动重编快照并刷新缓存 |
-| `/media` | `GET` / `POST` | 管理某语种的独立图片/PDF 替换映射 |
-| `/queue` · `/queue/enqueue` · `/queue/run` | `GET` / `POST` | 查看、入队或立即执行异步翻译队列 |
-| `/snapshots/compile` | `POST` | 手动全量重编 `O(1)` PHP 快照 |
-| `/import-trp` | `GET` / `POST` | 检测并按 `human_only` 模式纯净回收 TranslatePress 旧译文 |
-| `/rollback` | `POST` | 一键回滚误操作 |
-| `/test-llm` | `POST` | 实测大模型 API 连通性 |
+| # | 接口 | 方法 | 作用 |
+|---|---|---|---|
+| 1 | `/status` | `GET` | 读取全站语种、95% 门禁覆盖率、快照数、提醒模式与待翻篇数 |
+| 2 | `/settings` | `GET` / `POST` | 读写品牌行业人设、禁译词锁、门禁阈值、提醒节奏或轮换密钥 |
+| 3 | `/rollback` | `POST` | 一键回滚上一次设置快照 |
+| 4 | `/pages` | `GET` | 列出已发布页面/文章在各语种下的覆盖率与索引放行状态 |
+| 5 | `/batches` | `GET` | 按页拉取整页语义包（含 Track A SEO + Track B `<b1>/<a1>` 块级正文，已完稿页自动清理残留队列） |
+| 6 | `/inspector` | `GET` | 拉取单页三栏校对台详情（逐段状态、型号锁命中与媒体/PDF 清单） |
+| 7 | `/push` | `POST` | 批量推回译文（传 `status: 2` 永久锁死），自动重算覆盖率、达标才清队、重编快照并返回 `purged_urls` |
+| 8 | `/media` | `POST` | 保存或清空某语种的独立图片/PDF 替换映射并刷新该页缓存 |
+| 9 | `/queue` | `GET` | 查看最近异步翻译队列记录与状态 |
+| 10 | `/queue/pending` | `GET` | 毫秒级增量心跳接口（零 DOM 扫描，按 `post_id` 返回真实待翻篇数、语种与 `digest_hash`） |
+| 11 | `/notify/test` | `POST` | 立即发送测试邮件验证站点 SMTP / `wp_mail()` 通道（无效邮箱返回 `400`） |
+| 12 | `/queue/enqueue` | `POST` | 将单篇或全站未满 `95%` 存量内容送入异步待译队列 |
+| 13 | `/queue/run` | `POST` | 立即推进若干条后台大模型翻译队列任务 |
+| 14 | `/snapshots/compile` | `POST` | 手动全量重编 `O(1)` PHP 快照并可选重扫覆盖率 |
+| 15 | `/import-trp` | `GET` / `POST` | 预览并按 `human_only` 模式纯净回收 TranslatePress `status=2` 人工译文 |
+| 16 | `/test-llm` | `POST` | 实测大模型 API 连通性 |
+| 17 | `/profile/detect` | `POST` | 自动扫描首页 / About / Contact 生成品牌人设与合并术语锁（零 API 费，可选 `use_llm` 与 `apply`） |
 
 ### 4. 运维自动化（WP-CLI 命令）
 适合服务器脚本与 CI 巡检：
@@ -189,7 +210,7 @@ wp evolutiontranslate rotate_key   # 一键轮换 REST API 接管密钥
 
 ## 验证与开发
 
-本插件自带零外部依赖的回归测试套件（`v1.0.5` 共 **154 项断言**）：
+本插件自带零外部依赖的回归测试套件（`v1.1.0` 共 **223 项断言**）：
 
 ```bash
 php -l evolution-translate.php

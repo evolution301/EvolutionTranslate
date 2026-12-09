@@ -48,22 +48,23 @@ final class CacheBridge {
 	 *
 	 * @param int               $post_id Post ID (0 = full site flush).
 	 * @param array<int,string> $langs   Specific language codes (empty = all active target langs).
+	 * @return array<int,string> Purged absolute URLs (empty when full-site flush or cache synergy disabled).
 	 */
-	public static function purgePost( int $post_id = 0, array $langs = array() ): void {
+	public static function purgePost( int $post_id = 0, array $langs = array() ): array {
 		if ( ! Options::get( 'cache_synergy', 1 ) ) {
-			return;
+			return array();
 		}
 
 		$langs = $langs ? $langs : Options::targetLangs();
 
 		if ( $post_id <= 0 ) {
 			self::flushAll();
-			return;
+			return array();
 		}
 
 		$permalink = get_permalink( $post_id );
 		if ( ! is_string( $permalink ) || '' === $permalink ) {
-			return;
+			return array();
 		}
 
 		$urls = array( $permalink );
@@ -87,11 +88,23 @@ final class CacheBridge {
 			}
 		}
 
-		// 2) Standard LiteSpeed / WP cache hooks.
+		// 1b) Optional EvolutionCache Cloudflare edge bridge if present on the site.
+		if ( class_exists( '\\FeatherCache\\Cloudflare' ) && method_exists( '\\FeatherCache\\Cloudflare', 'purgeUrls' ) ) {
+			try {
+				\FeatherCache\Cloudflare::purgeUrls( $urls );
+			} catch ( \Throwable $e ) {
+				// Fail-open.
+			}
+		}
+
+		// 2) Standard LiteSpeed / WP cache hooks & extensible edge-CDN hook.
 		foreach ( $urls as $u ) {
 			do_action( 'litespeed_purge_url', $u );
 		}
 		clean_post_cache( $post_id );
+		do_action( 'evot_after_purge_urls', $urls, $post_id, $langs );
+
+		return $urls;
 	}
 
 	/**

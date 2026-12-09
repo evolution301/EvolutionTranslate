@@ -31,4 +31,7 @@ Authenticate every request with header `X-EvolutionTranslate-Key: <48-char key f
 6. **Push & Lock (`status = 2`)**:
    `POST /wp-json/evolutiontranslate/v1/push`
    `{"lang": "es", "post_id": 12, "status": 2, "segments": [{"seg_hash": "...", "ctx": "...", "source": "...", "translated": "..."}]}`
-   - Automatically recalculates page coverage (`>= 95%` unlocks `index, follow`, `hreflang`, and XML Sitemap!), compiles `O(1)` OPcache PHP snapshots, and purges `EvolutionCache`.
+   - Automatically recalculates page coverage (`>= 95%` unlocks `index, follow`, `hreflang`, and XML Sitemap!), compiles `O(1)` OPcache PHP snapshots, purges `EvolutionCache`, and returns exact `purged_urls` for optional edge/Cloudflare invalidation.
+7. **Zero-API-Key Incremental Auto-Check (Recurring Scheduled Task)**:
+   `GET /wp-json/evolutiontranslate/v1/queue/pending`
+   - Millisecond-fast queue heartbeat (zero DOM scan). If `pending_posts === 0`, exit silently with zero wasted LLM work; otherwise pull only those changed `post_id` bundles, push `status=2`, and drain the queue (which also silences the fallback email digest automatically).

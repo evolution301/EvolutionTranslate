@@ -1,4 +1,4 @@
-/* EvolutionTranslate v1.0.0 — VI 2.0 Admin Console Controller (Zero external deps) */
+/* EvolutionTranslate v1.1.0 — VI 2.0 Admin Console Controller (Zero external deps) */
 (function () {
   'use strict';
 
@@ -552,14 +552,70 @@
       });
     }
 
+    function copyText(text, okMsg) {
+      if (!text) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () {
+          toast(okMsg);
+        }).catch(function () {
+          fallbackCopy(text, okMsg);
+        });
+        return;
+      }
+      fallbackCopy(text, okMsg);
+    }
+
+    function fallbackCopy(text, okMsg) {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        var copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+        toast(copied ? okMsg : '浏览器限制剪贴板访问，请手动选中复制');
+      } catch (e) {
+        toast('浏览器限制剪贴板访问，请手动选中复制');
+      }
+    }
+
     var btnCopy = document.getElementById('evotBtnCopyPrompt');
     if (btnCopy) {
       btnCopy.addEventListener('click', function () {
         var pre = document.getElementById('evotTakeoverPrompt');
-        if (pre && navigator.clipboard) {
-          navigator.clipboard.writeText(pre.textContent);
-          toast('已复制 AI 接管指令！');
+        if (pre) {
+          copyText(pre.textContent || '', '已复制 AI 接管与定时巡检指令！');
         }
+      });
+    }
+
+    var btnCopyInc = document.getElementById('evotBtnCopyIncremental');
+    if (btnCopyInc) {
+      btnCopyInc.addEventListener('click', function () {
+        var txt = btnCopyInc.getAttribute('data-prompt') || '';
+        if (txt) {
+          copyText(txt, '已复制增量补翻指令！');
+        }
+      });
+    }
+
+    var btnTestNotify = document.getElementById('evotBtnTestNotify');
+    if (btnTestNotify) {
+      btnTestNotify.addEventListener('click', function () {
+        btnTestNotify.disabled = true;
+        var emailEl = document.getElementById('evotNotifyEmailInput');
+        var emailVal = emailEl ? emailEl.value.trim() : '';
+        toast('正在发送测试邮件验证站点发信通道...');
+        api('/notify/test', 'POST', { email: emailVal }).then(function (res) {
+          btnTestNotify.disabled = false;
+          toast((res && res.message) ? res.message : '测试请求已完成');
+        }).catch(function () {
+          btnTestNotify.disabled = false;
+          toast('测试邮件请求失败，请检查网络连接或浏览器控制台');
+        });
       });
     }
 

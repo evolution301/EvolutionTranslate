@@ -4,7 +4,7 @@ Tags: translation, multilingual, seo, hreflang, ai-localization
 Requires at least: 5.8
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 1.0.10
+Stable tag: 1.1.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -15,6 +15,14 @@ AI-native whole-page semantic localization engine with O(1) compiled PHP snapsho
 EvolutionTranslate replaces bloated legacy translation plugins with an O(1) zero-SQL compiled snapshot architecture, whole-sentence inline-tag reordering, a 95% Readiness Indexation Gate, Contact Form 7 inquiry language attribution, and native EvolutionCache synergy.
 
 == Changelog ==
+
+= 1.1.0 =
+* Fixed stale coverage on edited pages: `QueueWorker::onSavePost()` now recalculates real per-language coverage locally (0 HTTP loopback, <5ms, output-buffer isolated) via `DomExtractor::recalcPostCoverageLocal()`, immediately dropping heavily edited pages (<95%) back behind the 95% Indexation Gate while preserving indexation on minor edits (>=95%), safely guarding empty-body custom PHP templates, SKU-only (`total===0`) pages, hidden-title/inline-`<h1>` pages, and Rank Math `%title%` template variables.
+* Added zero-API-key untranslated change email digest (`Notifier`): user-selectable schedule (`daily` default / `debounce_30m` trailing 30-min merge / `off`), defaults to WP site `admin_email` (supports multiple recipients), self-healing silence when local AI tasks already cleared the queue, live Test Email button (`POST /notify/test`, HTTP 400 on invalid override email), upgrade cron sync, clean uninstall teardown, and zero plaintext API key leakage in email bodies.
+* Added millisecond-fast incremental heartbeat endpoint `GET /wp-json/evolutiontranslate/v1/queue/pending` (filtered by active `target_langs` with true untruncated totals/digest hash) and upgraded Mode A prompt to set up recurring local AI incremental checks in the first takeover session.
+* Added automatic queue cleanup on post trash, deletion, or unpublish (`transition_post_status`, `wp_trash_post`, `before_delete_post`), partial-push queue protection in `POST /push`, and live `GET /batches` queue self-healing.
+* Added O(1) "多语言状态" coverage column across WP Posts/Pages/CPT list tables and a live pending badge in WP Top Admin Bar.
+* Enhanced `CacheBridge::purgePost()` and `POST /push` to return exact `purged_urls` and fire `evot_after_purge_urls` for seamless edge/Cloudflare invalidation (223 regression assertions).
 
 = 1.0.10 =
 * Fixed mobile header switcher auto-mount on non-English languages (Arabic/Russian/etc.) by adding language-independent burger selectors and `data-ec-live="1"`.
