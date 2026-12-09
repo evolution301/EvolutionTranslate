@@ -90,7 +90,9 @@ final class Options {
 			'notify_mode'             => 'daily', // daily | debounce_30m | off
 			'notify_email'            => '',      // empty = auto fallback to WP site admin_email
 
-			// Lifecycle, updates & AI takeover key (Q6).
+			// Lifecycle, security hardening, updates & AI takeover key (Q6 & v1.3.0).
+			'remote_api_enabled'      => 1,  // 1 = allow X-EvolutionTranslate-Key takeover; 0 = admin-session only
+			'remote_api_ip_allowlist' => '', // optional comma/newline IPv4/IPv6/CIDR allowlist for remote key requests
 			'cache_synergy'           => 1,
 			'github_updates'          => 1,
 			'wipe_on_uninstall'       => 0,
@@ -205,6 +207,7 @@ final class Options {
 			'llms_txt_multilang',
 			'rtl_auto_fix',
 			'auto_translate_posts',
+			'remote_api_enabled',
 			'cache_synergy',
 			'github_updates',
 			'wipe_on_uninstall',
@@ -388,6 +391,9 @@ final class Options {
 		if ( isset( $in['notify_email'] ) ) {
 			$clean['notify_email'] = self::sanitizeEmailList( (string) $in['notify_email'] );
 		}
+		if ( isset( $in['remote_api_ip_allowlist'] ) ) {
+			$clean['remote_api_ip_allowlist'] = self::sanitizeIpAllowlist( (string) $in['remote_api_ip_allowlist'] );
+		}
 
 		if ( empty( $clean['api_key'] ) || strlen( (string) $clean['api_key'] ) < 32 ) {
 			$clean['api_key'] = ! empty( $prev['api_key'] ) ? $prev['api_key'] : self::generateKey();
@@ -508,6 +514,90 @@ final class Options {
 			$origin .= ':' . (int) $parts['port'];
 		}
 		return $origin;
+	}
+
+	/**
+	 * Sanitize a comma/newline-separated allowlist of IPv4/IPv6 addresses or CIDR ranges.
+	 */
+	public static function sanitizeIpAllowlist( string $raw ): string {
+		$parts = preg_split( '/[\s,;]+/', trim( $raw ), -1, PREG_SPLIT_NO_EMPTY );
+		if ( ! is_array( $parts ) || empty( $parts ) ) {
+			return '';
+		}
+		$valid = array();
+		foreach ( $parts as $entry ) {
+			$entry = trim( (string) $entry );
+			if ( '' === $entry ) {
+				continue;
+			}
+			if ( false !== strpos( $entry, '/' ) ) {
+				$seg = explode( '/', $entry, 2 );
+				$ip  = trim( $seg[0] );
+				$pfx = $seg[1];
+				if ( ! ctype_digit( $pfx ) ) {
+					continue;
+				}
+				$bits = (int) $pfx;
+				if ( false !== filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 ) && $bits >= 0 && $bits <= 32 ) {
+					$norm = $ip . '/' . $bits;
+				} elseif ( false !== filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6 ) && $bits >= 0 && $bits <= 128 ) {
+					$norm = strtolower( $ip ) . '/' . $bits;
+				} else {
+					continue;
+				}
+			} elseif ( false !== filter_var( $entry, FILTER_VALIDATE_IP ) ) {
+				$norm = strtolower( $entry );
+			} else {
+				continue;
+			}
+			if ( ! in_array( $norm, $valid, true ) ) {
+				$valid[] = $norm;
+			}
+		}
+		return implode( ', ', $valid );
+	}
+
+	/**
+	 * Check whether `$clientIp` matches a sanitized IPv4/IPv6/CIDR allowlist string (empty allowlist = allow all).
+	 */
+	public static function ipMatchesAllowlist( string $clientIp, string $allowlist ): bool {
+		$clean = self::sanitizeIpAllowlist( $allowlist );
+		if ( '' === $clean ) {
+			return true;
+		}
+		$ipBin = @inet_pton( trim( $clientIp ) );
+		if ( false === $ipBin ) {
+			return false;
+		}
+		$entries = array_filter( array_map( 'trim', explode( ',', $clean ) ) );
+		foreach ( $entries as $rule ) {
+			if ( false === strpos( $rule, '/' ) ) {
+				$ruleBin = @inet_pton( $rule );
+				if ( false !== $ruleBin && $ruleBin === $ipBin ) {
+					return true;
+				}
+				continue;
+			}
+			list( $net, $bitsStr ) = explode( '/', $rule, 2 );
+			$netBin               = @inet_pton( $net );
+			if ( false === $netBin || strlen( $netBin ) !== strlen( $ipBin ) ) {
+				continue;
+			}
+			$bits      = (int) $bitsStr;
+			$fullBytes = intdiv( $bits, 8 );
+			$remBits   = $bits % 8;
+			if ( $fullBytes > 0 && substr( $ipBin, 0, $fullBytes ) !== substr( $netBin, 0, $fullBytes ) ) {
+				continue;
+			}
+			if ( $remBits > 0 ) {
+				$mask = ( 0xFF << ( 8 - $remBits ) ) & 0xFF;
+				if ( ( ord( $ipBin[ $fullBytes ] ) & $mask ) !== ( ord( $netBin[ $fullBytes ] ) & $mask ) ) {
+					continue;
+				}
+			}
+			return true;
+		}
+		return false;
 	}
 
 	/**

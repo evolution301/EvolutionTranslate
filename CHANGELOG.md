@@ -2,6 +2,18 @@
 
 All notable changes to **EvolutionTranslate** are documented in this file.
 
+## [1.3.0] - 2026-12-09
+
+### Security Hardening (Open-Source Red-Team Audit)
+- **Eliminated Reflective DOM XSS Risk (`FrontendSwitcher`)**: Replaced `innerHTML` string concatenation in the optional browser-language suggestion micro-bar with pure DOM node creation (`createElement` + `textContent` + protocol-checked `href`) and strict `JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT` encoding.
+- **5-Layer REST API Defense & Anti-Brute-Force (`Rest`, `Options`, `Admin`)**:
+  - Added sliding-window IP brute-force rate limiting on `X-EvolutionTranslate-Key` authentication (15 failed attempts in 10 minutes → `HTTP 429` 15-minute lockout; resets on valid auth).
+  - Added an explicit **「允许外部密钥远程接管」(`remote_api_enabled`)** toggle in Tab 5 (pure Mode B users can disable external key access completely) and an optional **IPv4/IPv6/CIDR Allowlist (`remote_api_ip_allowlist`)**.
+  - Added `Cache-Control: no-store, no-cache, must-revalidate, private`, `X-Content-Type-Options: nosniff`, and `X-Robots-Tag: noindex, nofollow` headers to all `/wp-json/evolutiontranslate/v1/*` responses via `rest_post_dispatch`.
+- **Same-Origin SSRF Lock (`DomExtractor`)**: Enforced `DomExtractor::isSameOriginUrl()` on `fetchSourceHtml()` so internal extraction strictly fetches this WordPress site's own host, with `redirection => 2`.
+- **Snapshot Directory & File Hardening (`BundleStore`)**: Injected `defined( 'ABSPATH' ) || exit;` into every compiled PHP snapshot and auto-created protective `.htaccess` and `web.config` deny rules in `wp-content/cache/evolution-translate/`.
+- **Defense-in-Depth Validation (`BundleStore`, `MigratorTrp`, `Notifier`)**: Restricted media/PDF override targets strictly to `http(s)://` or site-relative `/path` URLs, enforced `/^[A-Za-z0-9_]+$/` table-name whitelisting in `MigratorTrp`, and stripped CRLF control characters from email subjects in `Notifier::deliverMail()`.
+
 ## [1.2.0] - 2026-12-09
 
 ### Added & Improved

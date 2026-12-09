@@ -48,7 +48,11 @@ final class MigratorTrp {
 
 		$prefixLen = strlen( $wpdb->prefix . 'trp_dictionary_' );
 		foreach ( $tables as $tbl ) {
-			$suffix = substr( (string) $tbl, $prefixLen );
+			$tblStr = (string) $tbl;
+			if ( 1 !== preg_match( '/^[A-Za-z0-9_]+$/', $tblStr ) ) {
+				continue;
+			}
+			$suffix = substr( $tblStr, $prefixLen );
 			// Typical TRP table suffix: `en_us_es_es`, `en_us_ar`, `en_gb_fr_fr`.
 			$targetCode = null;
 			if ( preg_match( '/^[a-z]{2}(?:_[a-z]{2})?_([a-z]{2}(?:_[a-z]{2})?)$/i', $suffix, $m ) ) {
@@ -58,11 +62,11 @@ final class MigratorTrp {
 				continue;
 			}
 
-			$human   = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$tbl}` WHERE status = 2 AND translated <> ''" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-			$machine = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$tbl}` WHERE status = 1 AND translated <> ''" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$human   = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$tblStr}` WHERE status = 2 AND translated <> ''" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			$machine = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$tblStr}` WHERE status = 1 AND translated <> ''" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
 			$found[] = array(
-				'table'         => (string) $tbl,
+				'table'         => $tblStr,
 				'target_code'   => $targetCode,
 				'human_count'   => $human,
 				'machine_count' => $machine,

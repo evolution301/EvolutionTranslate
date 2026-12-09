@@ -102,28 +102,38 @@ final class BundleStore {
 	}
 
 	/**
-	 * Ensure filesystem snapshot directory exists with protective index.php.
+	 * Ensure filesystem snapshot directory exists with protective index.php, .htaccess, and web.config.
 	 */
 	public static function ensureCacheDir( string $lang = '' ): string {
 		$dir = EVOT_CACHE_DIR . ( '' !== $lang ? sanitize_key( $lang ) . '/' : '' );
 		if ( ! is_dir( $dir ) ) {
 			wp_mkdir_p( $dir );
 		}
-		$idx = EVOT_CACHE_DIR . 'index.php';
-		if ( is_dir( EVOT_CACHE_DIR ) && ! file_exists( $idx ) ) {
-			@file_put_contents( $idx, "<?php\n// Silence is golden.\n" );
+		if ( is_dir( EVOT_CACHE_DIR ) ) {
+			$idx = EVOT_CACHE_DIR . 'index.php';
+			if ( ! file_exists( $idx ) ) {
+				@file_put_contents( $idx, "<?php\n// Silence is golden.\n" );
+			}
+			$ht = EVOT_CACHE_DIR . '.htaccess';
+			if ( ! file_exists( $ht ) ) {
+				@file_put_contents( $ht, "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n" );
+			}
+			$wc = EVOT_CACHE_DIR . 'web.config';
+			if ( ! file_exists( $wc ) ) {
+				@file_put_contents( $wc, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<configuration><system.webServer><authorization><deny users=\"*\" /></authorization></system.webServer></configuration>\n" );
+			}
 		}
 		return $dir;
 	}
 
 	/**
-	 * Atomically write a PHP array snapshot and invalidate OPcache.
+	 * Atomically write an ABSPATH-guarded PHP array snapshot and invalidate OPcache.
 	 *
 	 * @param string       $file Target file path.
 	 * @param array<mixed> $data Array to export.
 	 */
 	private static function writePhpSnapshot( string $file, array $data ): void {
-		$export = "<?php\nreturn " . var_export( $data, true ) . ";\n";
+		$export = "<?php\ndefined( 'ABSPATH' ) || exit;\nreturn " . var_export( $data, true ) . ";\n";
 		$tmp    = $file . '.tmp.' . uniqid( '', true );
 		if ( false !== @file_put_contents( $tmp, $export ) ) {
 			@rename( $tmp, $file );
@@ -317,7 +327,10 @@ final class BundleStore {
 				$deleted += $del;
 				continue;
 			}
-			$dstSafe  = esc_url_raw( $dst );
+			$dstSafe = self::sanitizeMediaTargetUrl( $dst );
+			if ( '' === $dstSafe ) {
+				continue;
+			}
 			$existing = $wpdb->get_var(
 				$wpdb->prepare(
 					"SELECT id FROM {$mediaTbl} WHERE lang = %s AND post_id = %d AND src_hash = %s LIMIT 1",
@@ -365,6 +378,26 @@ final class BundleStore {
 			'saved'   => $saved,
 			'deleted' => $deleted,
 		);
+	}
+
+	/**
+	 * Strictly allow only `http://`, `https://`, or same-site relative `/path` URLs for media/PDF overrides.
+	 */
+	public static function sanitizeMediaTargetUrl( string $url ): string {
+		$u = trim( $url );
+		if ( '' === $u ) {
+			return '';
+		}
+		if ( '/' === $u[0] && ( strlen( $u ) === 1 || '/' !== $u[1] ) ) {
+			$clean = (string) preg_replace( '/[\x00-\x1F\x7F"\'<>`\\\\]/', '', $u );
+			return '' !== $clean ? $clean : '';
+		}
+		$clean = esc_url_raw( $u, array( 'https', 'http' ) );
+		if ( '' === $clean ) {
+			return '';
+		}
+		$scheme = strtolower( (string) parse_url( $clean, PHP_URL_SCHEME ) );
+		return in_array( $scheme, array( 'http', 'https' ), true ) ? $clean : '';
 	}
 
 	/**

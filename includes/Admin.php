@@ -935,13 +935,28 @@ final class Admin {
 									<button type="button" class="evos-btn evos-btn--sec" id="evotBtnRotateKey">轮换 X-EvolutionTranslate-Key</button>
 								</div>
 
-								<!-- Mode A Zero-API-Key Untranslated Change Email Digest (v1.1.0) -->
+								<!-- Mode A Zero-API-Key Untranslated Change Email Digest & Remote API Security Guard (v1.1.0 + v1.3.0) -->
 								<div class="evos-divider"></div>
 								<form method="post" action="options.php" class="evos-form">
 									<?php settings_fields( 'evot_settings_group' ); ?>
 									<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_form_submit]" value="1" />
 									<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_tab_fields][]" value="notify_mode" />
+									<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_tab_fields][]" value="remote_api_enabled" />
 
+									<div class="evos-card__head">
+										<h2>远程 API 安全护栏（防爆破限流 + IP 白名单）</h2>
+										<label class="evos-toggle">
+											<input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[remote_api_enabled]" value="1" <?php checked( 1, (int) ( $opts['remote_api_enabled'] ?? 1 ) ); ?> />
+											<span>允许外部密钥远程接管</span>
+										</label>
+									</div>
+									<p class="evos-hint">已内置 15 次/10 分钟防爆破 429 自动锁定、<code>Cache-Control: no-store</code> 与 <code>hash_equals()</code> 鉴权；纯用右侧模式 B 时可直接关闭上方开关将外部密钥入口彻底归零。</p>
+									<div class="evos-field evos-mt-8">
+										<label class="evos-lbl">可选来源 IP / CIDR 白名单（留空不限，支持逗号分隔，如 <code>1.2.3.4, 203.0.113.0/24</code>）</label>
+										<input type="text" name="<?php echo esc_attr( Options::OPT ); ?>[remote_api_ip_allowlist]" value="<?php echo esc_attr( (string) ( $opts['remote_api_ip_allowlist'] ?? '' ) ); ?>" placeholder="留空则允许携带有效 X-EvolutionTranslate-Key 的任意来源 IP" class="evos-input evos-mono" />
+									</div>
+
+									<div class="evos-divider"></div>
 									<div class="evos-card__head">
 										<h2>未翻译变更邮件兜底提醒</h2>
 										<span class="evos-chip">

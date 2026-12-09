@@ -404,7 +404,7 @@ final class FrontendSwitcher {
 		}
 
 		if ( $hintOn && ! empty( $hintMap ) ) {
-			echo 'try{if(!localStorage.getItem("evot_hint_off")){var map=' . wp_json_encode( $hintMap, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) . ';var nav=(navigator.language||"").slice(0,2).toLowerCase();if(map[nav]){var bar=document.createElement("div");bar.className="evot-lang-hint";bar.setAttribute("data-no-translate","1");bar.innerHTML="<span>"+map[nav].native+"?</span><a href=\""+map[nav].url+"\">Switch / 切换</a><button type=\"button\" aria-label=\"Dismiss\">&times;</button>";bar.querySelector("button").onclick=function(){localStorage.setItem("evot_hint_off","1");bar.remove();};document.body.appendChild(bar);}}}catch(err){}';
+			echo 'try{if(!localStorage.getItem("evot_hint_off")){var map=' . wp_json_encode( $hintMap, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE ) . ';var nav=(navigator.language||"").slice(0,2).toLowerCase();if(map[nav]){var u=String(map[nav].url||"");if(u.indexOf("https://")===0||u.indexOf("http://")===0||u.indexOf("/")===0){var bar=document.createElement("div");bar.className="evot-lang-hint";bar.setAttribute("data-no-translate","1");var sp=document.createElement("span");sp.textContent=String(map[nav].native||"")+"?";var a=document.createElement("a");a.setAttribute("href",u);a.textContent="Switch / 切换";var btn=document.createElement("button");btn.setAttribute("type","button");btn.setAttribute("aria-label","Dismiss");btn.textContent="\u00d7";btn.onclick=function(){localStorage.setItem("evot_hint_off","1");bar.remove();};bar.appendChild(sp);bar.appendChild(a);bar.appendChild(btn);document.body.appendChild(bar);}}}}catch(err){}';
 		}
 
 		echo '})();</script>' . "\n";

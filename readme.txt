@@ -4,7 +4,7 @@ Tags: translation, multilingual, seo, hreflang, ai-localization
 Requires at least: 5.8
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 1.2.0
+Stable tag: 1.3.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -15,6 +15,11 @@ AI-native whole-page semantic localization engine with O(1) compiled PHP snapsho
 EvolutionTranslate replaces bloated legacy translation plugins with an O(1) zero-SQL compiled snapshot architecture, whole-sentence inline-tag reordering, a 95% Readiness Indexation Gate, Contact Form 7 inquiry language attribution, and native EvolutionCache synergy.
 
 == Changelog ==
+
+= 1.3.0 =
+* Security hardening (red-team audit): replaced `innerHTML` with pure DOM API + `JSON_HEX_*` encoding in browser language hint bar to eliminate reflective DOM XSS.
+* Added 5-layer REST API protection: IP sliding-window brute-force rate limit (15 failures / 10 min -> HTTP 429 lockout), Tab 5 toggle to disable external key takeover (`remote_api_enabled`), optional IPv4/IPv6/CIDR allowlist (`remote_api_ip_allowlist`), and `Cache-Control: no-store` / `X-Content-Type-Options: nosniff` headers.
+* Enforced same-origin host lock in `DomExtractor::fetchSourceHtml()`, `ABSPATH` guard + `.htaccess`/`web.config` deny files in `wp-content/cache/evolution-translate/`, strict `http(s)` / relative URL validation for media overrides, `/^[A-Za-z0-9_]+$/` table whitelisting in `MigratorTrp`, and CRLF stripping in `Notifier`.
 
 = 1.2.0 =
 * Upgraded Mode B Pure-API semantic engine (`LlmClient`, `Glossary`): short numeric index protocol (`"1".."25"`), 5-dimensional integrity check (tags, SKUs/certs, protected brand terms, SEO character limits, untranslated echo), automatic targeted Repair Pass, and strict rejection of broken `<b1>/<a1>` tags.

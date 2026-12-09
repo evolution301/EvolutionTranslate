@@ -311,10 +311,32 @@ final class DomExtractor {
 	}
 
 	/**
+	 * Verify that `$url` strictly belongs to this WordPress site's own host and uses HTTP/HTTPS (prevents SSRF).
+	 */
+	public static function isSameOriginUrl( string $url ): bool {
+		$scheme = strtolower( (string) parse_url( $url, PHP_URL_SCHEME ) );
+		if ( ! in_array( $scheme, array( 'http', 'https' ), true ) ) {
+			return false;
+		}
+		$host     = strtolower( (string) parse_url( $url, PHP_URL_HOST ) );
+		$homeHost = strtolower( (string) parse_url( home_url( '/' ), PHP_URL_HOST ) );
+		if ( '' === $host || '' === $homeHost ) {
+			return false;
+		}
+		$stripWww = static function ( string $h ): string {
+			return 0 === strpos( $h, 'www.' ) ? substr( $h, 4 ) : $h;
+		};
+		return $host === $homeHost || $stripWww( $host ) === $stripWww( $homeHost );
+	}
+
+	/**
 	 * Fetch clean unprefixed source-language HTML via fast local loopback (127.0.0.1 first to bypass CDN/WAF latency,
-	 * with automatic fallback to public URL on non-standard ports/hosts).
+	 * with automatic fallback to public URL on non-standard ports/hosts). Strictly restricted to same-origin site URLs.
 	 */
 	public static function fetchSourceHtml( string $srcUrl ): string {
+		if ( ! self::isSameOriginUrl( $srcUrl ) ) {
+			return '';
+		}
 		$fetchUrl = add_query_arg(
 			array(
 				'noec'   => '1',
@@ -356,9 +378,10 @@ final class DomExtractor {
 		$resp = wp_remote_get(
 			$fetchUrl,
 			array(
-				'timeout'   => 15,
-				'sslverify' => false,
-				'headers'   => array(
+				'timeout'     => 15,
+				'redirection' => 2,
+				'sslverify'   => false,
+				'headers'     => array(
 					'User-Agent' => 'EvolutionTranslate-Extractor/' . EVOT_VERSION,
 				),
 			)

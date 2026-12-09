@@ -5,14 +5,29 @@
 [![Release](https://img.shields.io/github/v/release/evolution301/EvolutionTranslate?color=09090b)](https://github.com/evolution301/EvolutionTranslate/releases)
 [![WordPress](https://img.shields.io/badge/WordPress-5.8%2B-09090b)](https://wordpress.org/)
 [![PHP](https://img.shields.io/badge/PHP-7.4%2B-09090b)](https://www.php.net/)
-[![Tests](https://img.shields.io/badge/Assertions-314%20Passed-09090b)](#验证与开发)
+[![Tests](https://img.shields.io/badge/Assertions-337%20Passed-09090b)](#验证与开发)
 [![License](https://img.shields.io/badge/License-GPL--2.0--or--later-09090b)](./LICENSE)
 
 **核心一句话**：把传统多语言插件的“碎词机翻 + 大表慢查询 + 拖垮 Google 收录”彻底重写——**前台 `0` 次 SQL 查询、整句级母语语序重排、未满 `95%` 自动防收录保护、静态页一次精翻永久锁死、日更博客全自动翻译，并通过开放 REST API 原生支持任意 AI 编程工具（Cursor / Claude Code / Codex / Windsurf / ZCode / Antigravity 等）一键零 API 费远程接管与每日定时增量巡检。**
 
 ---
 
-## v1.2.0 更新说明（本次更新了什么 · 解决了什么痛点）
+## v1.3.0 更新说明（开源红队安全加固版）
+
+1. **5 层 REST API 鉴权与防爆破体系（`Rest` + `Options` + `Admin`）**：
+   - 新增 **IP 级滑动窗口防爆破限流**（10 分钟内同一 IP 鉴权连续失败 15 次 → 自动返回 `HTTP 429` 锁定 15 分钟，合法密钥通过后自动清零）；
+   - Tab 5 新增 **「允许外部密钥远程接管」总开关（`remote_api_enabled`）**（纯用 Mode B 时可彻底关闭外部密钥入口）与 **可选 IPv4/IPv6/CIDR 白名单（`remote_api_ip_allowlist`）**；
+   - 所有 `/wp-json/evolutiontranslate/v1/*` 响应强加 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`X-Robots-Tag: noindex, nofollow`，防止 CDN/代理误缓存敏感接口。
+2. **彻底根治反射型 DOM XSS 与同源 SSRF 封堵（`FrontendSwitcher` + `DomExtractor`）**：
+   - 浏览器语言推荐条彻底移除 `innerHTML` 拼接，改用纯 DOM API（`createElement` + `textContent` + 协议校验 `href`）与 `JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT` 安全编码；
+   - `DomExtractor::fetchSourceHtml()` 强制同源主机校验（`isSameOriginUrl()`），非本站域名一律拦截拒发。
+3. **快照目录锁死与纵深防御（`BundleStore` + `MigratorTrp` + `Notifier`）**：
+   - 所有编译态 PHP 快照头部自动注入 `defined('ABSPATH') || exit;`，缓存目录自动生成 `.htaccess` 与 `web.config` 禁止直访；
+   - 媒体/PDF 覆盖 URL 严格白名单 `http(s)://` 与站内相对路径 `/...`（拦截 `javascript:`/`data:`/`//`）；`MigratorTrp` 动态表名强校验 `/^[A-Za-z0-9_]+$/`；邮件标题剔除 CRLF 控制字符防邮件头注入。
+
+---
+
+## v1.2.0 更新说明（历史核心里程碑）
 
 1. **解决“不想用外部 AI 工具，希望从头到尾全靠 API 高质语义翻译全站”的痛点**：
    - **底层语义引擎 2.0（`LlmClient` + `Glossary`）**：用短数字索引（`"1".."25"`）替代 40 位 SHA-1 哈希，消除抄错漏译并立省 ~30% Token；输出上限提至 `16384`（修复推理模型思考链占满导致空响应的隐患）；
@@ -227,7 +242,7 @@ wp evolutiontranslate rotate_key   # 一键轮换 REST API 接管密钥
 
 ## 验证与开发
 
-本插件自带零外部依赖的回归测试套件（`v1.2.0` 共 **314 项断言**）：
+本插件自带零外部依赖的回归测试套件（`v1.3.0` 共 **337 项断言**）：
 
 ```bash
 php -l evolution-translate.php

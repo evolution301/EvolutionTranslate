@@ -365,7 +365,8 @@ final class Notifier {
 		if ( ! function_exists( 'wp_mail' ) ) {
 			return false;
 		}
-		$headers = array( 'Content-Type: text/html; charset=UTF-8' );
-		return (bool) wp_mail( $recipients, $subject, $html, $headers );
+		$safeSubject = trim( (string) preg_replace( '/[\r\n\x00-\x1F]+/', ' ', $subject ) );
+		$headers     = array( 'Content-Type: text/html; charset=UTF-8' );
+		return (bool) wp_mail( $recipients, $safeSubject, $html, $headers );
 	}
 }

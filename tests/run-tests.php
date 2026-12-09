@@ -807,10 +807,14 @@ if ( ! class_exists( 'WP_REST_Request' ) ) {
 		private $json;
 		private $params;
 		private $body;
-		public function __construct( array $json = array(), array $params = array(), array $body = array() ) {
-			$this->json   = $json;
-			$this->params = $params;
-			$this->body   = $body;
+		private $headers;
+		private $route;
+		public function __construct( array $json = array(), array $params = array(), array $body = array(), array $headers = array(), string $route = '/evolutiontranslate/v1/status' ) {
+			$this->json    = $json;
+			$this->params  = $params;
+			$this->body    = $body;
+			$this->headers = array_change_key_case( $headers, CASE_LOWER );
+			$this->route   = $route;
 		}
 		public function get_json_params(): array {
 			return $this->json;
@@ -822,7 +826,10 @@ if ( ! class_exists( 'WP_REST_Request' ) ) {
 			return $this->params[ $k ] ?? null;
 		}
 		public function get_header( string $k ): string {
-			return '';
+			return (string) ( $this->headers[ strtolower( $k ) ] ?? '' );
+		}
+		public function get_route(): string {
+			return $this->route;
 		}
 	}
 }
@@ -1959,6 +1966,103 @@ unset( $GLOBALS['wpdb'] );
 
 // Verify admin.js continuous loop tolerates single failed tick via zeroStreak and uses strict URL hostname check.
 evot_assert( false !== strpos( $jsSrcV120, 'zeroStreak < 3' ) && false !== strpos( $jsSrcV120, 'officialHosts[host]' ), 'Hardening: admin.js loop tolerates single failed tick and uses strict hostname check for custom preset' );
+
+// Test 29: v1.3.0 Open-Source Red-Team Security Hardening (DOM XSS, REST 429 rate-limit, IP/CIDR allowlist, remote kill-switch, same-origin SSRF, ABSPATH snapshots, media URL whitelist, CRLF mail guard).
+if ( ! class_exists( 'WP_Error' ) ) {
+	class WP_Error {
+		private $code;
+		private $msg;
+		private $data;
+		public function __construct( string $code = '', string $msg = '', $data = '' ) {
+			$this->code = $code;
+			$this->msg  = $msg;
+			$this->data = $data;
+		}
+		public function get_error_code(): string {
+			return $this->code;
+		}
+		public function get_error_message(): string {
+			return $this->msg;
+		}
+	}
+}
+if ( ! function_exists( 'current_user_can' ) ) {
+	$GLOBALS['_evot_mock_is_admin'] = false;
+	function current_user_can( string $cap ): bool {
+		return ! empty( $GLOBALS['_evot_mock_is_admin'] );
+	}
+}
+$GLOBALS['_evot_mock_is_admin'] = false;
+
+// 29a. FrontendSwitcher browser hint bar uses zero innerHTML and safe JSON_HEX_TAG encoding.
+$fsSecSrc = (string) file_get_contents( EVOT_DIR . 'includes/FrontendSwitcher.php' );
+evot_assert( false === strpos( $fsSecSrc, 'bar.innerHTML' ) && false !== strpos( $fsSecSrc, 'JSON_HEX_TAG' ) && false !== strpos( $fsSecSrc, 'sp.textContent' ), 'v1.3.0 FrontendSwitcher hint bar eliminates innerHTML DOM XSS and uses JSON_HEX_* encoding' );
+
+// 29b. Options IP/CIDR allowlist sanitization & matching.
+$cleanIps = \EvolutionTranslate\Options::sanitizeIpAllowlist( "203.0.113.5, bad-ip, 198.51.100.0/24\n2001:db8::/32" );
+evot_assert( '203.0.113.5, 198.51.100.0/24, 2001:db8::/32' === $cleanIps, 'v1.3.0 sanitizeIpAllowlist retains valid IPv4/IPv6/CIDR and drops malformed tokens' );
+evot_assert( true === \EvolutionTranslate\Options::ipMatchesAllowlist( '198.51.100.42', $cleanIps ), 'v1.3.0 ipMatchesAllowlist matches IPv4 CIDR' );
+evot_assert( true === \EvolutionTranslate\Options::ipMatchesAllowlist( '2001:db8::1234', $cleanIps ), 'v1.3.0 ipMatchesAllowlist matches IPv6 CIDR' );
+evot_assert( false === \EvolutionTranslate\Options::ipMatchesAllowlist( '192.0.2.99', $cleanIps ), 'v1.3.0 ipMatchesAllowlist rejects unlisted IP' );
+
+// 29c. REST 5-layer auth: kill-switch, IP allowlist, 15-fail 429 lockout, and reset on success.
+\EvolutionTranslate\Options::ensureDefaults();
+$validApiKey = (string) \EvolutionTranslate\Options::get( 'api_key', '' );
+\EvolutionTranslate\Options::patch( array( 'remote_api_enabled' => 0, 'remote_api_ip_allowlist' => '' ) );
+$_SERVER['REMOTE_ADDR'] = '198.51.100.10';
+unset( $_SERVER['HTTP_CF_RAY'], $_SERVER['HTTP_CF_CONNECTING_IP'] );
+$reqValidKey = new WP_REST_Request( array(), array(), array(), array( 'X-EvolutionTranslate-Key' => $validApiKey ) );
+$killRes     = \EvolutionTranslate\Rest::checkAuth( $reqValidKey );
+evot_assert( $killRes instanceof WP_Error && 'evot_remote_disabled' === $killRes->get_error_code(), 'v1.3.0 remote_api_enabled=0 blocks remote key access even with valid key' );
+
+\EvolutionTranslate\Options::patch( array( 'remote_api_enabled' => 1, 'remote_api_ip_allowlist' => '203.0.113.5' ) );
+$ipDenyRes = \EvolutionTranslate\Rest::checkAuth( $reqValidKey );
+evot_assert( $ipDenyRes instanceof WP_Error && 'evot_ip_forbidden' === $ipDenyRes->get_error_code(), 'v1.3.0 IP allowlist blocks non-matching client IP' );
+
+$_SERVER['REMOTE_ADDR'] = '203.0.113.5';
+evot_assert( true === \EvolutionTranslate\Rest::checkAuth( $reqValidKey ), 'v1.3.0 IP allowlist permits matching IP with valid key' );
+
+// Trigger 15 consecutive failed attempts -> 16th attempt returns HTTP 429 even with valid key!
+\EvolutionTranslate\Options::patch( array( 'remote_api_ip_allowlist' => '' ) );
+$_SERVER['REMOTE_ADDR'] = '198.51.100.88';
+$reqBadKey = new WP_REST_Request( array(), array(), array(), array( 'X-EvolutionTranslate-Key' => 'wrong-key' ) );
+for ( $attempt = 0; $attempt < 15; $attempt++ ) {
+	\EvolutionTranslate\Rest::checkAuth( $reqBadKey );
+}
+$rlBlocked = \EvolutionTranslate\Rest::checkAuth( $reqValidKey );
+evot_assert( $rlBlocked instanceof WP_Error && 'evot_rate_limited' === $rlBlocked->get_error_code(), 'v1.3.0 REST checkAuth locks out brute-forcing IP with 429 after 15 failures' );
+
+// 29d. Same-origin SSRF lock in DomExtractor::isSameOriginUrl() & fetchSourceHtml().
+evot_assert( true === \EvolutionTranslate\DomExtractor::isSameOriginUrl( 'https://example.com/about/' ), 'v1.3.0 isSameOriginUrl allows own site host' );
+evot_assert( true === \EvolutionTranslate\DomExtractor::isSameOriginUrl( 'https://www.example.com/about/' ), 'v1.3.0 isSameOriginUrl allows www alias of own host' );
+evot_assert( false === \EvolutionTranslate\DomExtractor::isSameOriginUrl( 'https://evil.example.net/ssrf' ), 'v1.3.0 isSameOriginUrl blocks third-party host' );
+evot_assert( false === \EvolutionTranslate\DomExtractor::isSameOriginUrl( 'http://169.254.169.254/latest/meta-data/' ), 'v1.3.0 isSameOriginUrl blocks cloud metadata IP' );
+evot_assert( '' === \EvolutionTranslate\DomExtractor::fetchSourceHtml( 'http://169.254.169.254/latest/meta-data/' ), 'v1.3.0 fetchSourceHtml immediately rejects off-origin URL' );
+
+// 29e. Snapshot directory .htaccess + web.config + ABSPATH guard in generated PHP files.
+\EvolutionTranslate\BundleStore::ensureCacheDir( 'es' );
+\EvolutionTranslate\BundleStore::updateCoverage( 'es', 991, 100.0 );
+evot_assert( is_file( EVOT_CACHE_DIR . '.htaccess' ) && is_file( EVOT_CACHE_DIR . 'web.config' ), 'v1.3.0 ensureCacheDir writes .htaccess and web.config deny rules' );
+$covSnapRaw = (string) file_get_contents( EVOT_CACHE_DIR . 'es/coverage.php' );
+evot_assert( false !== strpos( $covSnapRaw, "defined( 'ABSPATH' ) || exit;" ), 'v1.3.0 compiled PHP snapshots embed ABSPATH direct-access guard' );
+
+// 29f. Strict media override URL protocol whitelist & MigratorTrp table regex guard.
+evot_assert( 'https://cdn.example.com/brochure-es.pdf' === \EvolutionTranslate\BundleStore::sanitizeMediaTargetUrl( 'https://cdn.example.com/brochure-es.pdf' ), 'v1.3.0 media override allows https URL' );
+evot_assert( '/wp-content/uploads/es.pdf' === \EvolutionTranslate\BundleStore::sanitizeMediaTargetUrl( '/wp-content/uploads/es.pdf' ), 'v1.3.0 media override allows site-relative path' );
+evot_assert( '' === \EvolutionTranslate\BundleStore::sanitizeMediaTargetUrl( 'javascript:alert(1)' ), 'v1.3.0 media override blocks javascript: URI' );
+evot_assert( '' === \EvolutionTranslate\BundleStore::sanitizeMediaTargetUrl( 'data:text/html,<script>alert(1)</script>' ), 'v1.3.0 media override blocks data: URI' );
+evot_assert( '' === \EvolutionTranslate\BundleStore::sanitizeMediaTargetUrl( '//evil.com/x.pdf' ), 'v1.3.0 media override blocks protocol-relative external URL' );
+$migSrc = (string) file_get_contents( EVOT_DIR . 'includes/MigratorTrp.php' );
+evot_assert( false !== strpos( $migSrc, '/^[A-Za-z0-9_]+$/' ), 'v1.3.0 MigratorTrp enforces strict SQL identifier regex on legacy table names' );
+
+// 29g. Notifier strips CRLF from email subjects to prevent header injection.
+$GLOBALS['_evot_mock_mails'] = array();
+$GLOBALS['_evot_mock_options']['admin_email'] = 'owner@example.com';
+$GLOBALS['_evot_mock_options']['blogname']    = "Evil\r\nBcc: attacker@evil.test";
+\EvolutionTranslate\Notifier::sendTestEmail( 'owner@example.com' );
+$lastSubj = (string) ( end( $GLOBALS['_evot_mock_mails'] )['subject'] ?? '' );
+evot_assert( false === strpos( $lastSubj, "\r" ) && false === strpos( $lastSubj, "\n" ), 'v1.3.0 Notifier strips CR/LF from email subjects' );
+unset( $GLOBALS['_evot_mock_options']['blogname'] );
 
 // Clean temporary test directory.
 $it = new RecursiveIteratorIterator(

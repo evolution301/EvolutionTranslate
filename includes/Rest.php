@@ -13,17 +13,57 @@ defined( 'ABSPATH' ) || exit;
 
 final class Rest {
 
-	const NS = 'evolutiontranslate/v1';
+	const NS                 = 'evolutiontranslate/v1';
+	const RATE_LIMIT_MAX     = 15;
+	const RATE_LIMIT_WINDOW  = 600; // 10 minutes.
+	const RATE_LIMIT_LOCKOUT = 900; // 15 minutes.
 
 	/**
-	 * Register REST API routes.
+	 * Register REST API routes and no-store security headers.
 	 */
 	public static function boot(): void {
 		add_action( 'rest_api_init', array( __CLASS__, 'registerRoutes' ) );
+		add_filter( 'rest_post_dispatch', array( __CLASS__, 'addSecurityHeaders' ), 10, 3 );
 	}
 
 	/**
-	 * Permission callback: allow logged-in `manage_options` admins OR valid `X-EvolutionTranslate-Key` header.
+	 * Attach strict non-cacheable security headers to every EvolutionTranslate REST response
+	 * so reverse proxies / CDNs never cache authenticated payloads or masked settings.
+	 *
+	 * @param \WP_HTTP_Response|\WP_REST_Response $result  Response object.
+	 * @param \WP_REST_Server                     $server  REST server instance.
+	 * @param \WP_REST_Request                    $request Request object.
+	 * @return \WP_HTTP_Response|\WP_REST_Response
+	 */
+	public static function addSecurityHeaders( $result, $server, $request ) {
+		if ( is_object( $request ) && method_exists( $request, 'get_route' ) && is_object( $result ) && method_exists( $result, 'header' ) ) {
+			$route = (string) $request->get_route();
+			if ( 0 === strpos( $route, '/' . self::NS ) ) {
+				$result->header( 'Cache-Control', 'no-store, no-cache, must-revalidate, private' );
+				$result->header( 'X-Content-Type-Options', 'nosniff' );
+				$result->header( 'X-Robots-Tag', 'noindex, nofollow' );
+			}
+		}
+		return $result;
+	}
+
+	/**
+	 * Resolve client IP conservatively (uses Cloudflare `CF-Connecting-IP` only when `CF-Ray` is present alongside a valid IP; otherwise `REMOTE_ADDR`).
+	 */
+	public static function clientIp(): string {
+		$remote = isset( $_SERVER['REMOTE_ADDR'] ) ? trim( (string) $_SERVER['REMOTE_ADDR'] ) : '';
+		if ( ! empty( $_SERVER['HTTP_CF_RAY'] ) && ! empty( $_SERVER['HTTP_CF_CONNECTING_IP'] ) ) {
+			$cfIp = trim( (string) $_SERVER['HTTP_CF_CONNECTING_IP'] );
+			if ( false !== filter_var( $cfIp, FILTER_VALIDATE_IP ) ) {
+				return $cfIp;
+			}
+		}
+		return false !== filter_var( $remote, FILTER_VALIDATE_IP ) ? $remote : '0.0.0.0';
+	}
+
+	/**
+	 * Permission callback: allow logged-in `manage_options` admins OR hardened `X-EvolutionTranslate-Key` header
+	 * (enforces remote toggle, optional IP/CIDR allowlist, brute-force 429 rate limiting, and `hash_equals`).
 	 *
 	 * @param \WP_REST_Request $request Request object.
 	 * @return bool|\WP_Error
@@ -31,6 +71,39 @@ final class Rest {
 	public static function checkAuth( \WP_REST_Request $request ) {
 		if ( current_user_can( 'manage_options' ) ) {
 			return true;
+		}
+
+		if ( ! Options::get( 'remote_api_enabled', 1 ) ) {
+			return new \WP_Error(
+				'evot_remote_disabled',
+				'Remote X-EvolutionTranslate-Key takeover is disabled in plugin security settings.',
+				array( 'status' => 403 )
+			);
+		}
+
+		$ip        = self::clientIp();
+		$allowlist = (string) Options::get( 'remote_api_ip_allowlist', '' );
+		if ( '' !== trim( $allowlist ) && ! Options::ipMatchesAllowlist( $ip, $allowlist ) ) {
+			return new \WP_Error(
+				'evot_ip_forbidden',
+				'Client IP is not permitted by EvolutionTranslate remote API allowlist.',
+				array( 'status' => 403 )
+			);
+		}
+
+		$rlKey  = 'evot_rl_' . substr( sha1( $ip ), 0, 16 );
+		$rlData = function_exists( 'get_transient' ) ? get_transient( $rlKey ) : false;
+		$now    = time();
+		if ( is_array( $rlData ) && ! empty( $rlData['locked_until'] ) && (int) $rlData['locked_until'] > $now ) {
+			$retryAfter = max( 1, (int) $rlData['locked_until'] - $now );
+			return new \WP_Error(
+				'evot_rate_limited',
+				'Too many failed authentication attempts. Please retry later.',
+				array(
+					'status'      => 429,
+					'retry_after' => $retryAfter,
+				)
+			);
 		}
 
 		$provided = trim( (string) $request->get_header( 'X-EvolutionTranslate-Key' ) );
@@ -43,7 +116,28 @@ final class Rest {
 
 		$expected = (string) Options::get( 'api_key', '' );
 		if ( '' !== $expected && strlen( $expected ) >= 32 && '' !== $provided && hash_equals( $expected, $provided ) ) {
+			if ( is_array( $rlData ) && function_exists( 'delete_transient' ) ) {
+				delete_transient( $rlKey );
+			}
 			return true;
+		}
+
+		// Record failed attempt in transient sliding window to stop brute-force probing.
+		if ( function_exists( 'set_transient' ) ) {
+			$fails = ( is_array( $rlData ) && (int) ( $rlData['window_start'] ?? 0 ) > ( $now - self::RATE_LIMIT_WINDOW ) )
+				? ( (int) ( $rlData['fails'] ?? 0 ) + 1 )
+				: 1;
+			$windowStart = ( is_array( $rlData ) && $fails > 1 ) ? (int) ( $rlData['window_start'] ?? $now ) : $now;
+			$lockedUntil = ( $fails >= self::RATE_LIMIT_MAX ) ? ( $now + self::RATE_LIMIT_LOCKOUT ) : 0;
+			set_transient(
+				$rlKey,
+				array(
+					'fails'        => $fails,
+					'window_start' => $windowStart,
+					'locked_until' => $lockedUntil,
+				),
+				max( self::RATE_LIMIT_WINDOW, self::RATE_LIMIT_LOCKOUT )
+			);
 		}
 
 		return new \WP_Error(
