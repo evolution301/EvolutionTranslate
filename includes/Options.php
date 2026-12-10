@@ -81,6 +81,7 @@ final class Options {
 			'seo_translate_jsonld'    => 1,
 			'seo_translate_alt'        => 1,
 			'extra_translatable_attrs' => array(),    // v1.4.0 opt-in generic attrs (empty by default to avoid breaking business data-*)
+			'ignored_data_attrs'       => array(),    // v1.4.2 user-ignored Class-B technical data-* attrs
 			'sitemap_multilang'        => 1,
 			'sitemap_exclude_cpts'    => 'ps_item',
 			'llms_txt_multilang'      => 1,
@@ -423,6 +424,19 @@ final class Options {
 			$clean['extra_translatable_attrs'] = $aOut;
 		} elseif ( $isFormPost && isset( $in['_evot_tab_fields'] ) && is_array( $in['_evot_tab_fields'] ) && in_array( 'extra_translatable_attrs', $in['_evot_tab_fields'], true ) ) {
 			$clean['extra_translatable_attrs'] = array();
+		}
+		if ( array_key_exists( 'ignored_data_attrs', $in ) ) {
+			$rawIgn = is_array( $in['ignored_data_attrs'] )
+				? $in['ignored_data_attrs']
+				: preg_split( '/[\s,]+/', (string) $in['ignored_data_attrs'], -1, PREG_SPLIT_NO_EMPTY );
+			$iOut   = array();
+			foreach ( (array) $rawIgn as $attr ) {
+				$k = strtolower( trim( (string) $attr ) );
+				if ( 1 === preg_match( '/^data-[a-z0-9\-_]{1,48}$/', $k ) && ! in_array( $k, $iOut, true ) ) {
+					$iOut[] = $k;
+				}
+			}
+			$clean['ignored_data_attrs'] = array_slice( $iOut, 0, 200 );
 		}
 
 		if ( empty( $clean['api_key'] ) || strlen( (string) $clean['api_key'] ) < 32 ) {

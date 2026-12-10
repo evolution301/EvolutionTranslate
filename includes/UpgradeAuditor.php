@@ -83,6 +83,8 @@ final class UpgradeAuditor {
 				'started_at'             => 0,
 				'finished_at'            => 0,
 				'resolved_at'            => 0,
+				'resolved_pages'         => 0,
+				'resolved_segments'      => 0,
 			),
 			is_array( $raw ) ? $raw : array()
 		);
@@ -109,7 +111,53 @@ final class UpgradeAuditor {
 			'started_at'             => (int) $s['started_at'],
 			'finished_at'            => (int) $s['finished_at'],
 			'resolved_at'            => (int) $s['resolved_at'],
-			'has_issues'             => ( (int) $s['class_a_pages'] > 0 || (int) $s['class_b_count'] > 0 ) && empty( $s['resolved_at'] ),
+			// v1.4.2: Only real untranslated Class-A pages flag red `has_issues`; Class-B hints are surfaced separately.
+			'has_issues'             => ( (int) $s['class_a_pages'] > 0 ) && empty( $s['resolved_at'] ),
+			'has_class_b_hints'      => ( (int) $s['class_b_count'] > 0 ),
+		);
+	}
+
+	/**
+	 * Persist a technical `data-*` attribute name into `ignored_data_attrs` and immediately prune it from current Class-B findings (v1.4.2).
+	 *
+	 * @return array<string,mixed>
+	 */
+	public static function ignoreDataAttr( string $attr ): array {
+		$clean = strtolower( trim( $attr ) );
+		if ( 1 !== preg_match( '/^data-[a-z0-9\-_]{1,48}$/', $clean ) ) {
+			return array(
+				'ok'    => false,
+				'error' => '无效的 data-* 属性名。',
+			);
+		}
+		$cur = (array) Options::get( 'ignored_data_attrs', array() );
+		if ( ! in_array( $clean, $cur, true ) ) {
+			$cur[] = $clean;
+			Options::patch( array( 'ignored_data_attrs' => $cur ) );
+		}
+
+		$state    = self::getState();
+		$origList = (array) ( $state['findings_b'] ?? array() );
+		$kept     = array();
+		$removed  = 0;
+		foreach ( $origList as $fb ) {
+			if ( strtolower( (string) ( $fb['attr'] ?? '' ) ) === $clean ) {
+				++$removed;
+				continue;
+			}
+			$kept[] = $fb;
+		}
+		$state['findings_b']    = $kept;
+		$state['class_b_count'] = max( 0, (int) $state['class_b_count'] - $removed );
+		update_option( self::STATE_OPT, $state, false );
+
+		return array(
+			'ok'                 => true,
+			'attr'               => $clean,
+			'removed'            => $removed,
+			'ignored_data_attrs' => Options::get( 'ignored_data_attrs', array() ),
+			'summary'            => self::getSummary(),
+			'message'            => sprintf( '已永久忽略 %s（同时移除 %d 条同类提示）。', $clean, $removed ),
 		);
 	}
 
@@ -231,14 +279,28 @@ final class UpgradeAuditor {
 	}
 
 	/**
-	 * Mark audit Class-A issues as resolved once the pending queue drains cleanly (Mode A or Mode B).
+	 * Mark audit Class-A issues as resolved once the pending queue drains cleanly (Mode A or Mode B),
+	 * clearing stale `findings_a` & Class-A counters so the dashboard never shows contradictory "pending" rows.
 	 */
 	public static function markAutoRepairedIfClean(): void {
 		$state = self::getState();
-		if ( 'done' === (string) $state['status'] && (int) $state['class_a_pages'] > 0 && empty( $state['resolved_at'] ) ) {
-			$state['resolved_at'] = time();
-			update_option( self::STATE_OPT, $state, false );
+		if ( 'done' !== (string) $state['status'] ) {
+			return;
 		}
+		$hasStaleA = ( (int) $state['class_a_pages'] > 0 || (int) $state['class_a_dirty_segments'] > 0 || ! empty( $state['findings_a'] ) );
+		if ( ! $hasStaleA ) {
+			return;
+		}
+		if ( empty( $state['resolved_at'] ) ) {
+			$state['resolved_at']       = time();
+			$state['resolved_pages']    = max( (int) $state['class_a_pages'], count( (array) $state['findings_a'] ) );
+			$state['resolved_segments'] = (int) $state['class_a_dirty_segments'];
+		}
+		$state['findings_a']             = array();
+		$state['class_a_pages']          = 0;
+		$state['class_a_dirty_segments'] = 0;
+		$state['enqueued_jobs']          = 0;
+		update_option( self::STATE_OPT, $state, false );
 	}
 
 	/**
@@ -343,10 +405,11 @@ final class UpgradeAuditor {
 	/**
 	 * Execute a single bounded audit batch (<= 8 URLs, <= 8 seconds) with 60s transient concurrency lock.
 	 *
-	 * @param callable|null $htmlFetcher Optional `function(int $postId, string $url): string` injector for unit tests.
+	 * @param callable|null $htmlFetcher      Optional `function(int $postId, string $url): string` injector for unit tests.
+	 * @param callable|null $localizedFetcher Optional `function(int $postId, string $lang, string $langUrl): string` injector for Class-B secondary verification.
 	 * @return array<string,mixed> Updated state.
 	 */
-	public static function runTick( ?callable $htmlFetcher = null ): array {
+	public static function runTick( ?callable $htmlFetcher = null, ?callable $localizedFetcher = null ): array {
 		$state = self::getState();
 		if ( 'running' !== (string) $state['status'] ) {
 			return $state;
@@ -447,8 +510,22 @@ final class UpgradeAuditor {
 						}
 					}
 
-					// Class B: Read-only heuristic check for unwhitelisted prose-like `data-*` attributes.
+					// Class B: Read-only heuristic check for unwhitelisted prose-like `data-*` attributes,
+					// with lazy target-language secondary verification to suppress attributes already localized by themes/plugins (v1.4.2).
 					$suspects = DomExtractor::detectSuspiciousDataAttrs( $rawHtml, 8 );
+					if ( ! empty( $suspects ) && ! empty( $targetLangs ) ) {
+						$sampleLang = (string) $targetLangs[0];
+						$langUrl    = Router::urlForLang( $srcUrl, $sampleLang );
+						$trHtml     = '';
+						if ( null !== $localizedFetcher ) {
+							$trHtml = (string) $localizedFetcher( $pid, $sampleLang, $langUrl );
+						} elseif ( null === $htmlFetcher ) {
+							$trHtml = DomExtractor::fetchLocalizedHtml( $langUrl );
+						}
+						if ( '' !== trim( $trHtml ) ) {
+							$suspects = DomExtractor::detectSuspiciousDataAttrs( $rawHtml, 8, $trHtml );
+						}
+					}
 					if ( ! empty( $suspects ) ) {
 						$state['class_b_count'] = (int) $state['class_b_count'] + count( $suspects );
 						foreach ( $suspects as $sp ) {
@@ -481,15 +558,15 @@ final class UpgradeAuditor {
 				$state['finished_at'] = time();
 				$state['queue_ids']   = array(); // Free option space once completed.
 
-				$hasIssues = ( (int) $state['class_a_pages'] > 0 || (int) $state['class_b_count'] > 0 );
-				if ( $hasIssues && (int) $state['enqueued_jobs'] > 0 && LlmClient::isConfigured() ) {
+				$hasClassA = ( (int) $state['class_a_pages'] > 0 );
+				if ( $hasClassA && (int) $state['enqueued_jobs'] > 0 && LlmClient::isConfigured() ) {
 					QueueWorker::scheduleCron();
 				}
 
-				// Channel 2: Send 1 immediate deduplicated email when issues exist (silent when 0 missing!).
+				// Channel 2: Send 1 immediate deduplicated email when Class-A untranslated pages exist (pure Class-B hints never spam alerts).
 				$toVer       = (string) ( $state['to_version'] ?: EVOT_VERSION );
 				$alreadySent = ( 'upgrade' === (string) $state['mode'] && $toVer === (string) ( $state['email_sent_version'] ?? '' ) );
-				if ( $hasIssues && ! empty( $state['notify_on_complete'] ) && ! $alreadySent && class_exists( __NAMESPACE__ . '\\Notifier' ) ) {
+				if ( $hasClassA && ! empty( $state['notify_on_complete'] ) && ! $alreadySent && class_exists( __NAMESPACE__ . '\\Notifier' ) ) {
 					$mailRes = Notifier::sendUpgradeAuditEmail( $state );
 					if ( ! empty( $mailRes['sent'] ) && 'upgrade' === (string) $state['mode'] ) {
 						$state['email_sent_version'] = $toVer;

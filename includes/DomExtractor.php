@@ -218,11 +218,19 @@ final class DomExtractor {
 	 * Read-only heuristic scanner for UpgradeAuditor Class-B hints: detects non-whitelisted `data-*` attributes
 	 * carrying apparent natural-language English prose (>= 3 words, non-URL, non-JSON, non-code) without modifying DOM.
 	 *
-	 * @param string $html Rendered source HTML.
-	 * @param int    $max  Maximum distinct findings to return per page.
+	 * v1.4.2 false-positive elimination:
+	 *  - Built-in technical ignore list (`data-ari-sizes`, `data-sizes`, `data-search`, `data-filter`, `data-keywords`,
+	 *    `data-item-title`, plus prefix ignores `data-select-*` & `data-prefill-*`) and admin-saved `ignored_data_attrs`.
+	 *  - Optional target-language secondary verification (`$translatedHtml`): if a candidate attribute's English value
+	 *    is absent from the target-language rendered HTML (meaning theme/plugin already localized it, e.g. `data-sw-name`),
+	 *    it is treated as localized and NOT reported.
+	 *
+	 * @param string $html           Rendered source HTML.
+	 * @param int    $max            Maximum distinct findings to return per page.
+	 * @param string $translatedHtml Optional rendered target-language HTML for secondary localization verification.
 	 * @return array<int,array{attr:string,sample:string}>
 	 */
-	public static function detectSuspiciousDataAttrs( string $html, int $max = 15 ): array {
+	public static function detectSuspiciousDataAttrs( string $html, int $max = 15, string $translatedHtml = '' ): array {
 		if ( '' === trim( $html ) ) {
 			return array();
 		}
@@ -238,19 +246,52 @@ final class DomExtractor {
 			'data-config' => true, 'data-options' => true, 'data-settings' => true, 'data-src' => true,
 			'data-srcset' => true, 'data-bg' => true, 'data-lazy-src' => true, 'data-sizes' => true,
 			'data-ari-sizes' => true, 'data-search' => true, 'data-filter' => true, 'data-keywords' => true,
+			'data-item-title' => true,
 			'data-class' => true, 'data-style' => true, 'data-target' => true, 'data-toggle' => true,
 			'data-action' => true, 'data-nonce' => true, 'data-url' => true, 'data-href' => true,
 			'data-no-translate' => true, 'data-evot-translate' => true, 'data-evot-no-rewrite' => true,
 			'data-ec-keep' => true, 'data-ec-live' => true, 'data-elementor-settings' => true,
 			'data-widget_type' => true, 'data-element_type' => true,
 		);
+		foreach ( (array) Options::get( 'ignored_data_attrs', array() ) as $uIgn ) {
+			$uKey = strtolower( trim( (string) $uIgn ) );
+			if ( '' !== $uKey ) {
+				$ignore[ $uKey ] = true;
+			}
+		}
+
+		// Optional target-language attribute value index for secondary false-positive verification.
+		$trAttrVals = array();
+		$hasTrCheck = ( '' !== trim( $translatedHtml ) );
+		if ( $hasTrCheck ) {
+			$trBody = $translatedHtml;
+			if ( preg_match( '#<body\b[^>]*>([\s\S]*)</body>#i', $translatedHtml, $tbm ) ) {
+				$trBody = $tbm[1];
+			}
+			$trBody = (string) preg_replace( '#<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?</\1\s*>#i', '', $trBody );
+			if ( preg_match_all( '#(?<![a-z0-9\-_])(data-[a-z0-9\-_]{2,40})\s*=\s*(["\'])([^"\']{1,600})\2#i', $trBody, $tMatches, PREG_SET_ORDER ) ) {
+				foreach ( $tMatches as $tm ) {
+					$tAttr = strtolower( $tm[1] );
+					$tVal  = trim( html_entity_decode( $tm[3], ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+					if ( '' !== $tVal ) {
+						$trAttrVals[ $tAttr ][ $tVal ] = true;
+					}
+				}
+			}
+		}
 
 		$found = array();
 		$seen  = array();
 		if ( preg_match_all( '#(?<![a-z0-9\-_])(data-[a-z0-9\-_]{2,40})\s*=\s*(["\'])([^"\']{12,500})\2#i', $bodyHtml, $matches, PREG_SET_ORDER ) ) {
 			foreach ( $matches as $m ) {
 				$attr = strtolower( $m[1] );
-				if ( isset( $handled[ $attr ] ) || isset( $ignore[ $attr ] ) || 0 === strpos( $attr, 'data-evot-' ) ) {
+				if (
+					isset( $handled[ $attr ] )
+					|| isset( $ignore[ $attr ] )
+					|| 0 === strpos( $attr, 'data-evot-' )
+					|| 0 === strpos( $attr, 'data-select-' )
+					|| 0 === strpos( $attr, 'data-prefill-' )
+				) {
 					continue;
 				}
 				$val = trim( html_entity_decode( $m[3], ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
@@ -271,6 +312,11 @@ final class DomExtractor {
 					$words = $wm[0];
 				}
 				if ( count( $words ) < 3 || false === strpos( $val, ' ' ) ) {
+					continue;
+				}
+				// Secondary check: if target-language HTML renders this same attribute with a DIFFERENT (localized) value
+				// and no longer contains the English value, skip it (already localized by theme/plugin, e.g. `data-sw-name`).
+				if ( $hasTrCheck && isset( $trAttrVals[ $attr ] ) && ! isset( $trAttrVals[ $attr ][ $val ] ) ) {
 					continue;
 				}
 				$sig = $attr . '|' . sha1( $val );
@@ -380,6 +426,17 @@ final class DomExtractor {
 			);
 		}
 
+		// Compute cross-language dirty union & per-language missing map so `lang=all` pulls never drop tail segments (v1.4.2).
+		$unionMap      = array();
+		$missingByLang = array();
+		foreach ( $langStatus as $lc => $st ) {
+			$dh                   = (array) ( $st['dirty_hashes'] ?? array() );
+			$missingByLang[ $lc ] = $dh;
+			foreach ( $dh as $h ) {
+				$unionMap[ $h ] = true;
+			}
+		}
+
 		// Clean internal `leaf_hashes` helper field from external output list while keeping seg_hash/ctx/source.
 		$cleanSegments = array();
 		foreach ( $segments as $seg ) {
@@ -402,6 +459,8 @@ final class DomExtractor {
 			'segments'            => $cleanSegments,
 			'media_assets'        => $mediaAssets,
 			'lang_status'         => $langStatus,
+			'dirty_hashes_union'  => array_keys( $unionMap ),
+			'missing_by_lang'     => $missingByLang,
 		);
 	}
 
@@ -585,16 +644,29 @@ final class DomExtractor {
 	 * with automatic fallback to public URL on non-standard ports/hosts). Strictly restricted to same-origin site URLs.
 	 */
 	public static function fetchSourceHtml( string $srcUrl ): string {
-		if ( ! self::isSameOriginUrl( $srcUrl ) ) {
+		return self::fetchInternalHtml( $srcUrl, true );
+	}
+
+	/**
+	 * Fetch a rendered target-language page on the same site (keeps EvolutionTranslate active, bypasses page cache)
+	 * for Class-B false-positive secondary verification (v1.4.2). Strictly restricted to same-origin site URLs.
+	 */
+	public static function fetchLocalizedHtml( string $langUrl ): string {
+		return self::fetchInternalHtml( $langUrl, false );
+	}
+
+	/**
+	 * Shared same-origin internal HTML fetcher (loopback-first with public fallback).
+	 */
+	private static function fetchInternalHtml( string $targetUrl, bool $disableTranslation ): string {
+		if ( ! self::isSameOriginUrl( $targetUrl ) ) {
 			return '';
 		}
-		$fetchUrl = add_query_arg(
-			array(
-				'noec'   => '1',
-				'noevot' => '1',
-			),
-			$srcUrl
-		);
+		$qArgs = array( 'noec' => '1' );
+		if ( $disableTranslation ) {
+			$qArgs['noevot'] = '1';
+		}
+		$fetchUrl = add_query_arg( $qArgs, $targetUrl );
 
 		$host   = (string) parse_url( $fetchUrl, PHP_URL_HOST );
 		$scheme = strtolower( (string) parse_url( $fetchUrl, PHP_URL_SCHEME ) );

@@ -1,4 +1,4 @@
-/* EvolutionTranslate v1.4.1 — VI 2.0 Admin Console Controller (Zero external deps) */
+/* EvolutionTranslate v1.4.2 — VI 2.0 Admin Console Controller (Zero external deps) */
 (function () {
   'use strict';
 
@@ -1008,6 +1008,7 @@
     var btnCopyAuditPrompt = document.getElementById('evotBtnCopyAuditPrompt');
     if (btnCopyAuditPrompt) {
       btnCopyAuditPrompt.addEventListener('click', function () {
+        if (btnCopyAuditPrompt.disabled) return;
         var txt = btnCopyAuditPrompt.getAttribute('data-prompt') || '';
         if (!txt) return;
         if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1019,6 +1020,103 @@
         } else {
           toast('当前浏览器环境不支持一键复制，请前往「AI 接管 & 自动队列」手动复制');
         }
+      });
+    }
+
+    // v1.4.2: Foreground AJAX tick poller so Cloudflare/cache sites never get stuck mid-audit waiting for WP-Cron.
+    var auditTickLoopOn = false;
+    var btnAuditTick = document.getElementById('evotBtnAuditTickLoop');
+    if (btnAuditTick) {
+      btnAuditTick.addEventListener('click', function () {
+        var box = document.getElementById('evotAuditTickBox');
+        var chip = document.getElementById('evotAuditStatusChip');
+        var copyBtn = document.getElementById('evotBtnCopyAuditPrompt');
+        if (auditTickLoopOn) {
+          auditTickLoopOn = false;
+          btnAuditTick.textContent = '继续前台推进下一批';
+          toast('已暂停前台推进，当前批次结束后停止。');
+          return;
+        }
+        auditTickLoopOn = true;
+        btnAuditTick.textContent = '暂停前台推进';
+        if (box) {
+          box.style.display = 'block';
+          box.textContent = '正在由浏览器辅助推进全站漏翻体检（每批 ≤8 页 / ≤8 秒）...';
+        }
+        function tickStep() {
+          if (!auditTickLoopOn) return;
+          api('/audit/tick', 'POST', {}).then(function (res) {
+            if (!res || !res.ok || !res.summary) {
+              auditTickLoopOn = false;
+              btnAuditTick.textContent = '重试前台推进下一批';
+              if (box) box.textContent = '推进异常，请稍后重试。';
+              toast('推进失败，请检查网络连接。');
+              return;
+            }
+            var sm = res.summary;
+            var total = Math.max(sm.scanned || 0, sm.total_targets || 0);
+            var prog = (sm.scanned || 0) + '/' + total;
+            if (chip) chip.textContent = sm.status === 'done' ? ('体检完成：A类 ' + (sm.class_a_pages || 0) + ' 页') : ('全站扫描中 (' + prog + ')');
+            if (copyBtn && sm.status === 'running') {
+              copyBtn.textContent = '全站扫描中 (' + prog + ')，完成后生成完整接管指令';
+            }
+            if (box) {
+              box.textContent = '已扫描 ' + prog + ' 页 · A 类待补翻 ' + (sm.class_a_pages || 0) + ' 页 · B 类只读提示 ' + (sm.class_b_count || 0) + ' 条';
+            }
+            if (sm.status === 'done') {
+              auditTickLoopOn = false;
+              toast('全站漏翻体检已全部完成，正在刷新呈现完整报告与接管指令！');
+              setTimeout(function () { window.location.reload(); }, 900);
+              return;
+            }
+            if (auditTickLoopOn) {
+              setTimeout(tickStep, 500);
+            }
+          }).catch(function () {
+            auditTickLoopOn = false;
+            btnAuditTick.textContent = '继续前台推进下一批';
+            if (box) box.textContent = '网络请求中断，可点击继续推进（进度已持久化不重扫）。';
+            toast('网络中断，可随时点击续跑。');
+          });
+        }
+        tickStep();
+      });
+    }
+
+    // v1.4.2: 1-click permanently ignore technical `data-*` attribute from Class-B audit hints.
+    var classBTable = document.getElementById('evotAuditClassBTable');
+    if (classBTable) {
+      classBTable.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-ignore-attr]');
+        if (!btn || btn.disabled) return;
+        var attrName = btn.getAttribute('data-ignore-attr') || '';
+        if (!attrName) return;
+        btn.disabled = true;
+        api('/audit/ignore-attr', 'POST', { attr: attrName }).then(function (res) {
+          if (res && res.ok) {
+            var rows = classBTable.querySelectorAll('tr[data-classb-attr]');
+            rows.forEach(function (tr) {
+              if (tr.getAttribute('data-classb-attr') === attrName) {
+                tr.remove();
+              }
+            });
+            var cntEl = document.getElementById('evotAuditClassBCnt');
+            if (cntEl && res.summary) {
+              cntEl.textContent = String(res.summary.class_b_count || 0);
+            }
+            if (res.summary && (res.summary.class_b_count || 0) === 0) {
+              var wrap = document.getElementById('evotAuditClassBWrap');
+              if (wrap) wrap.remove();
+            }
+            toast(res.message || ('已永久忽略 ' + attrName));
+          } else {
+            btn.disabled = false;
+            toast((res && res.error) ? res.error : '忽略操作失败');
+          }
+        }).catch(function () {
+          btn.disabled = false;
+          toast('请求失败，请检查网络连接。');
+        });
       });
     }
   }

@@ -2,6 +2,19 @@
 
 All notable changes to **EvolutionTranslate** are documented in this file.
 
+## [1.4.2] - 2026-12-10
+
+### Improved (UX Polish & False-Positive Elimination)
+- **Zero Premature Copy & Browser-Assisted Audit Completion (`Rest`, `Admin`, `admin.js`)**:
+  - Disabled the "Copy AI Agent Takeover Prompt" button while site-wide audit is `running`, showing `全站扫描中 (X/Y)，完成后生成完整接管指令`, and added a foreground browser AJAX poller (`POST /wp-json/evolutiontranslate/v1/audit/tick`) so sites behind Cloudflare or aggressive page caching never stall waiting for WP-Cron.
+  - Added full `GET /batches?lang=all&only_dirty=1` support returning cross-language `dirty_hashes_union` and per-language `missing_by_lang` so AI agents pull all missing tails across every target language in one pass.
+- **Class-B `data-*` False-Positive Elimination & 1-Click Ignore (`DomExtractor`, `UpgradeAuditor`, `Options`, `Rest`, `Admin`, `admin.js`)**:
+  - Expanded built-in technical ignore rules with `data-item-title` and prefix ignores `data-select-*` & `data-prefill-*` (alongside `data-ari-sizes`, `data-sizes`, `data-search`, `data-filter`, `data-keywords`).
+  - Added lazy target-language secondary verification: candidate Class-B attributes whose English value is already replaced on the target-language rendered page (e.g. `data-sw-name`) are automatically recognized as localized and suppressed.
+  - Added per-row **「忽略此属性名」** button (`POST /audit/ignore-attr`, persisted in `ignored_data_attrs`), and changed `has_issues` / red alerts to trigger strictly on untranslated Class-A pages (never red-flagging read-only Class-B hints).
+- **One-Shot Takeover Prompt Upgrade (`Admin`, `AGENTS.md`, Skill)**: Updated Mode A takeover prompts to first ensure `GET /audit/status` reaches `done` (advancing via `POST /audit/tick` if still `running`), then pull all missing segments across all languages via `GET /batches?lang=all&only_dirty=1`.
+- **Clean Zero-State on Auto-Repair (`UpgradeAuditor`, `Admin`)**: Fixed contradictory UI where resolved audits (`resolved_at > 0`) still displayed stale Class-A pending tables; `markAutoRepairedIfClean()` now clears `findings_a`, `class_a_pages`, and `class_a_dirty_segments` while recording `resolved_pages`, and the dashboard strictly hides the Class-A table once resolved.
+
 ## [1.4.1] - 2026-12-10
 
 ### Fixed & Improved

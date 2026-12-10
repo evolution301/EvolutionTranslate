@@ -63,7 +63,8 @@ final class Admin {
 		$scanned     = (int) $st['scanned'];
 		$total       = (int) $st['total_targets'];
 		$resolved    = ! empty( $st['resolved_at'] );
-		$hasIssues   = ( $classAPages > 0 || $classBCount > 0 ) && ! $resolved;
+		// v1.4.2: Only Class-A untranslated pages trigger red alert; pure Class-B hints never flag red.
+		$hasIssues   = ( $classAPages > 0 ) && ! $resolved;
 
 		$dashUrl    = admin_url( 'admin.php?page=' . self::MENU_SLUG . '&tab=dashboard#evotAuditCard' );
 		$takeUrl    = admin_url( 'admin.php?page=' . self::MENU_SLUG . '&tab=takeover' );
@@ -77,21 +78,22 @@ final class Admin {
 		echo '<div style="display:flex;align-items:center;gap:8px;font-size:13px;">';
 		echo '<span style="width:7px;height:7px;border-radius:50%;background:' . esc_attr( $dotColor ) . ';display:inline-block;flex:none;"></span>';
 		if ( $isRunning ) {
-			echo '<strong>EvolutionTranslate v' . esc_html( $toVer ) . ' 升级后全站漏翻体检进行中</strong>'
-				. ' · 已分片扫描 <code>' . $scanned . '/' . max( $scanned, $total ) . '</code> 页（不阻塞站点运行，稍后刷新查看报告）。';
+			echo '<strong>EvolutionTranslate v' . esc_html( $toVer ) . ' 全站扫描中 (' . $scanned . '/' . max( $scanned, $total ) . ')</strong>'
+				. ' · 完成后将生成完整 AI 接管指令（若开启缓存导致 WP-Cron 较慢，可前往体检中心一键前台加速跑完）。';
 		} elseif ( $hasIssues ) {
 			echo '<strong>EvolutionTranslate v' . esc_html( $toVer ) . ' 全站漏翻体检发现待处理项</strong>'
 				. ' · 已扫 <strong>' . $scanned . '</strong> 页：<strong>' . $classAPages . '</strong> 页待补翻（' . $classADirty . ' 段已自动入队）'
-				. ( $classBCount > 0 ? ' · <strong>' . $classBCount . '</strong> 条疑似 <code>data-*</code> 属性提示' : '' ) . '。';
+				. ( $classBCount > 0 ? ' · <strong>' . $classBCount . '</strong> 条只读 <code>data-*</code> 提示' : '' ) . '。';
 		} else {
 			echo '<strong>EvolutionTranslate v' . esc_html( $toVer ) . ' 全站漏翻体检通过</strong>'
-				. ' · 已扫 <strong>' . $scanned . '</strong> 页，未发现待补翻内容' . ( $resolved ? '（此前漏翻项已全部补齐）' : '' ) . '。';
+				. ' · 已扫 <strong>' . $scanned . '</strong> 页，未发现 A 类待补翻内容' . ( $resolved ? '（此前漏翻项已全部补齐）' : '' )
+				. ( $classBCount > 0 ? ' · 另有 ' . $classBCount . ' 条只读 <code>data-*</code> 属性参考提示' : '' ) . '。';
 		}
 		echo '</div>';
 		echo '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">';
-		echo '<a href="' . esc_url( $dashUrl ) . '" style="display:inline-block;padding:5px 11px;border-radius:7px;background:#09090B;color:#FFFFFF;font-size:12px;font-weight:600;text-decoration:none;">查看漏翻明细</a>';
-		if ( $hasIssues ) {
-			echo '<a href="' . esc_url( $takeUrl ) . '" style="display:inline-block;padding:5px 11px;border-radius:7px;background:#F4F4F5;border:1px solid #D4D4D8;color:#09090B;font-size:12px;font-weight:600;text-decoration:none;">一键补翻 / 复制 AI 接管指令</a>';
+		echo '<a href="' . esc_url( $dashUrl ) . '" style="display:inline-block;padding:5px 11px;border-radius:7px;background:#09090B;color:#FFFFFF;font-size:12px;font-weight:600;text-decoration:none;">' . ( $isRunning ? '查看进度 / 前台加速跑完' : '查看体检报告' ) . '</a>';
+		if ( ! $isRunning && $hasIssues ) {
+			echo '<a href="' . esc_url( $takeUrl ) . '" style="display:inline-block;padding:5px 11px;border-radius:7px;background:#F4F4F5;border:1px solid #D4D4D8;color:#09090B;font-size:12px;font-weight:600;text-decoration:none;">一键补翻 / 复制完整接管指令</a>';
 		}
 		if ( '' !== $dismissUrl ) {
 			echo '<a href="' . esc_url( $dismissUrl ) . '" style="font-size:12px;color:#71717A;text-decoration:none;padding:4px 6px;">忽略</a>';
@@ -424,17 +426,24 @@ final class Admin {
 		$effRecipients  = Options::notifyRecipients();
 
 		$aiPrompt = sprintf(
-			"请连接我的网站 EvolutionTranslate 接口 %s（请求头 X-EvolutionTranslate-Key: %s）：\n1）拉取全站待译页面与文章整页语义包，按当地母语买手搜索意图执行 Track A（Title/Meta/FAQ 重构）与 Track B（<b1>/<a1> 整句语序重排），保留全部型号 SKU 并 POST %s/push 永久锁定（status=2）；\n2）全站交付完成后，请顺手在本机 AI 工具中为本站建立一条每日定时巡检任务：先调用极速接口 GET %s/queue/pending，若 pending_posts=0 则直接静默结束；若发现新发布文章或修改过的老页面，则自动只拉取这些 ID 的脏段落完成语义翻译、推回锁定，并按返回的 purged_urls 刷新缓存。",
+			"请连接我的网站 EvolutionTranslate 接口 %s（请求头 X-EvolutionTranslate-Key: %s），帮我一次性全站彻底补齐翻译（绝不遗漏任意语种尾巴）：\n1）先调用 GET %s/audit/status 检查全站体检状态：若 status 为 running，请循环调用 POST %s/audit/tick 直到 status 变为 done；\n2）随后调用 GET %s/queue/pending 拿到全部待译 ID，并用 GET %s/batches?lang=all&only_dirty=1 按每个页面的 dirty_hashes_union 与 missing_by_lang 一次性拉齐所有目标语种的缺失段落（含 data-evot-*、template 与 js_ui），按当地母语买手搜索意图执行 Track A（Title/Meta/FAQ 重构）与 Track B（<b1>/<a1> 整句语序重排），保留全部型号 SKU 并 POST %s/push 永久锁定（status=2）；\n3）全站交付完成后，请顺手在本机 AI 工具中为本站建立一条每日定时巡检任务：先调用 GET %s/queue/pending，若 pending_posts=0 则静默结束；有变更则直接用 lang=all&only_dirty=1 一次性补齐并按返回的 purged_urls 刷新缓存。",
 			$restBase,
 			(string) $opts['api_key'],
+			$restBase,
+			$restBase,
+			$restBase,
+			$restBase,
 			$restBase,
 			$restBase
 		);
 
 		$incPrompt = sprintf(
-			'请连接我的网站 EvolutionTranslate 接口 %s（请求头 X-EvolutionTranslate-Key: %s），调用 GET %s/queue/pending 拉取当前 %d 篇新增/修改内容的待补翻脏段落，按母语买手语义精翻并 POST %s/push 永久锁定（status=2），随后按返回的 purged_urls 刷新对应缓存。',
+			'请连接我的网站 EvolutionTranslate 接口 %s（请求头 X-EvolutionTranslate-Key: %s）：先确认 GET %s/audit/status 已为 done（若仍在 running 则循环调用 POST %s/audit/tick 推进至 done），再调用 GET %s/queue/pending 并配合 GET %s/batches?lang=all&only_dirty=1（按 dirty_hashes_union 与 missing_by_lang 一次性拉齐全部目标语种）精翻当前 %d 篇待补翻内容，POST %s/push 永久锁定（status=2）并按返回的 purged_urls 刷新缓存。',
 			$restBase,
 			(string) $opts['api_key'],
+			$restBase,
+			$restBase,
+			$restBase,
 			$restBase,
 			max( 1, $pendingPosts ),
 			$restBase
@@ -645,21 +654,30 @@ final class Admin {
 						$auFindingsA = (array) ( $auditState['findings_a'] ?? array() );
 						$auFindingsB = (array) ( $auditState['findings_b'] ?? array() );
 						$auResolved  = ! empty( $auditState['resolved_at'] );
-						$auDotCls    = 'running' === $auStatus ? 'evos-dot--warn' : ( ( ( $auClassA > 0 || $auClassB > 0 ) && ! $auResolved ) ? 'evos-dot--err' : 'evos-dot--ok' );
+						$auIsRunning = ( 'running' === $auStatus );
+						// v1.4.2: Only Class-A missing translations flag red; Class-B read-only hints stay calm neutral/blue.
+						$auDotCls    = $auIsRunning ? 'evos-dot--warn' : ( ( $auClassA > 0 && ! $auResolved ) ? 'evos-dot--err' : 'evos-dot--ok' );
+						$auScanLabel = $auScanned . '/' . max( $auScanned, $auTotal );
 						?>
-						<div class="evos-card evos-mt-14" id="evotAuditCard">
+						<div class="evos-card evos-mt-14" id="evotAuditCard" data-audit-status="<?php echo esc_attr( $auStatus ); ?>">
 							<div class="evos-card__head">
 								<div>
-									<h2>全站漏翻与 data-* 属性体检中心（v1.4.0）</h2>
-									<p class="evos-hint">插件升级后自动异步分片巡检（每批 &le;8 页 / &le;8 秒），精准区分「A 类可直接补翻」与「B 类疑似未标注 data-* 属性提示」。</p>
+									<h2>全站漏翻与 data-* 属性体检中心（v1.4.2）</h2>
+									<p class="evos-hint">插件升级后自动异步分片巡检（每批 &le;8 页 / &le;8 秒），仅 A 类待译页标红；B 类经外语渲染页二次校验自动消误报并支持一键永久忽略。</p>
 								</div>
-								<span class="evos-chip">
+								<span class="evos-chip" id="evotAuditStatusChip">
 									<span class="evos-dot <?php echo esc_attr( $auDotCls ); ?>"></span>
 									<?php
-									if ( 'running' === $auStatus ) {
-										echo '分片体检中 ' . $auScanned . '/' . max( $auScanned, $auTotal );
+									if ( $auIsRunning ) {
+										echo '全站扫描中 (' . esc_html( $auScanLabel ) . ')';
 									} elseif ( 'done' === $auStatus ) {
-										echo $auResolved ? '已自动补齐归零' : ( ( $auClassA > 0 || $auClassB > 0 ) ? 'A类 ' . $auClassA . ' 页 · B类 ' . $auClassB . ' 条' : '全站通过（0 漏翻）' );
+										if ( $auResolved ) {
+											echo '已自动补齐归零';
+										} elseif ( $auClassA > 0 ) {
+											echo 'A类待补翻 ' . $auClassA . ' 页' . ( $auClassB > 0 ? ' · B类提示 ' . $auClassB . ' 条' : '' );
+										} else {
+											echo 'A类 0 漏翻（通过）' . ( $auClassB > 0 ? ' · B类参考 ' . $auClassB . ' 条' : '' );
+										}
 									} else {
 										echo '待运行体检';
 									}
@@ -668,13 +686,24 @@ final class Admin {
 							</div>
 
 							<div class="evos-btn-row evos-mt-10" style="flex-wrap:wrap;">
-								<button type="button" class="evos-btn evos-btn--pri" id="evotBtnRunAudit">手动重跑全站体检</button>
-								<button type="button" class="evos-btn evos-btn--sec" id="evotBtnRunAuditFull">深度全量体检（扩大上限）</button>
+								<?php if ( $auIsRunning ) : ?>
+									<button type="button" class="evos-btn evos-btn--pri" id="evotBtnAuditTickLoop">前台辅助推进下一批（自动跑完）</button>
+									<button type="button" class="evos-btn evos-btn--sec" id="evotBtnCopyAuditPrompt" disabled title="全站扫描完成后将自动解锁完整接管指令">全站扫描中 (<?php echo esc_html( $auScanLabel ); ?>)，完成后生成完整接管指令</button>
+								<?php else : ?>
+									<button type="button" class="evos-btn evos-btn--pri" id="evotBtnRunAudit">手动重跑全站体检</button>
+									<button type="button" class="evos-btn evos-btn--sec" id="evotBtnRunAuditFull">深度全量体检（扩大上限）</button>
+									<button type="button" class="evos-btn evos-btn--sec" id="evotBtnCopyAuditPrompt" data-prompt="<?php echo esc_attr( $incPrompt ); ?>">复制给 AI Agent 的一键接管指令</button>
+								<?php endif; ?>
 								<button type="button" class="evos-btn evos-btn--sec" id="evotBtnRebuildSnapshots">重建全部 O(1) 快照并清缓存</button>
-								<button type="button" class="evos-btn evos-btn--sec" id="evotBtnCopyAuditPrompt" data-prompt="<?php echo esc_attr( $incPrompt ); ?>">复制给 AI Agent 的一键接管指令</button>
 							</div>
+							<div id="evotAuditTickBox" style="display:none;margin-top:10px;padding:10px 12px;border:1px solid var(--evos-border);border-radius:8px;background:var(--evos-page);font-size:12.5px;"></div>
 
-							<?php if ( ! empty( $auFindingsA ) ) : ?>
+							<?php if ( $auResolved && ! $auIsRunning ) : ?>
+								<?php $auResPages = (int) ( $auditState['resolved_pages'] ?? 0 ); ?>
+								<p class="evos-hint evos-mt-10" style="margin-bottom:0;">
+									此前检出的<?php echo $auResPages > 0 ? ' <strong>' . $auResPages . '</strong> 页' : ''; ?> A 类待补翻内容已全部翻译锁定并清零，当前无残留待翻项。
+								</p>
+							<?php elseif ( ! empty( $auFindingsA ) && $auClassA > 0 ) : ?>
 								<div class="evos-mt-14">
 									<div class="evos-lbl" style="margin-bottom:6px;">A 类 · 可直接补翻页面（共 <?php echo $auClassA; ?> 页 / <?php echo $auDirtySeg; ?> 段，已自动入队）</div>
 									<div class="evos-tbl-wrap">
@@ -707,23 +736,28 @@ final class Admin {
 							<?php endif; ?>
 
 							<?php if ( ! empty( $auFindingsB ) ) : ?>
-								<div class="evos-mt-14">
-									<div class="evos-lbl" style="margin-bottom:6px;">B 类 · 疑似未标注 data-* 业务文案提示（只读提示，未盲目改写，共 <?php echo $auClassB; ?> 条）</div>
+								<div class="evos-mt-14" id="evotAuditClassBWrap">
+									<div class="evos-lbl" style="margin-bottom:6px;">B 类 · 只读 <code>data-*</code> 参考提示（不标红、未盲目改写，共 <span id="evotAuditClassBCnt"><?php echo $auClassB; ?></span> 条）</div>
 									<div class="evos-tbl-wrap">
-										<table class="evos-tbl">
+										<table class="evos-tbl" id="evotAuditClassBTable">
 											<thead>
 												<tr>
 													<th>所在页面</th>
 													<th>属性名</th>
-													<th>内容摘录（建议改用 data-evot-* 或在 Tab 4 按需勾选）</th>
+													<th>内容摘录（建议改用 data-evot-* 或直接忽略技术属性）</th>
+													<th style="width:116px;">操作</th>
 												</tr>
 											</thead>
 											<tbody>
 												<?php foreach ( array_slice( $auFindingsB, 0, 15 ) as $fb ) : ?>
-													<tr>
+													<?php $fbAttr = (string) ( $fb['attr'] ?? '' ); ?>
+													<tr data-classb-attr="<?php echo esc_attr( $fbAttr ); ?>">
 														<td><?php echo esc_html( (string) ( $fb['title'] ?? '#' ) ); ?></td>
-														<td class="evos-mono"><?php echo esc_html( (string) ( $fb['attr'] ?? '' ) ); ?></td>
+														<td class="evos-mono"><?php echo esc_html( $fbAttr ); ?></td>
 														<td><?php echo esc_html( (string) ( $fb['sample'] ?? '' ) ); ?></td>
+														<td>
+															<button type="button" class="evos-btn evos-btn--sec" style="padding:4px 9px;font-size:11.5px;" data-ignore-attr="<?php echo esc_attr( $fbAttr ); ?>">忽略此属性名</button>
+														</td>
 													</tr>
 												<?php endforeach; ?>
 											</tbody>
@@ -1117,7 +1151,11 @@ final class Admin {
 								<pre class="evos-codebox evos-mono" id="evotTakeoverPrompt"><?php echo esc_html( $aiPrompt ); ?></pre>
 								<div class="evos-btn-row evos-mt-10" style="flex-wrap:wrap;">
 									<button type="button" class="evos-btn evos-btn--pri" id="evotBtnCopyPrompt">一键复制 AI 接管与定时巡检指令</button>
-									<button type="button" class="evos-btn evos-btn--sec" id="evotBtnCopyIncremental" data-prompt="<?php echo esc_attr( $incPrompt ); ?>">复制增量补翻指令<?php echo $pendingPosts > 0 ? '（' . (int) $pendingPosts . ' 篇待翻）' : ''; ?></button>
+									<?php if ( $auIsRunning ) : ?>
+										<button type="button" class="evos-btn evos-btn--sec" id="evotBtnCopyIncremental" disabled title="全站扫描完成后生成完整增量指令">全站扫描中 (<?php echo esc_html( $auScanLabel ); ?>)，完成后生成完整接管指令</button>
+									<?php else : ?>
+										<button type="button" class="evos-btn evos-btn--sec" id="evotBtnCopyIncremental" data-prompt="<?php echo esc_attr( $incPrompt ); ?>">复制增量补翻指令<?php echo $pendingPosts > 0 ? '（' . (int) $pendingPosts . ' 篇待翻）' : ''; ?></button>
+									<?php endif; ?>
 									<button type="button" class="evos-btn evos-btn--sec" id="evotBtnRotateKey">轮换 X-EvolutionTranslate-Key</button>
 								</div>
 

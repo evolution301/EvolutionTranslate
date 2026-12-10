@@ -10,7 +10,7 @@
 [![WordPress](https://img.shields.io/badge/WordPress-5.8%2B-0f172a?style=flat-square)](https://wordpress.org/)
 [![PHP](https://img.shields.io/badge/PHP-7.4%2B-4f46e5?style=flat-square)](https://www.php.net/)
 [![Security](https://img.shields.io/badge/红队加固-5层REST防爆破%20%2B%20零XSS%20%2B%20SSRF锁-16a34a?style=flat-square)](./SECURITY.md)
-[![Tests](https://img.shields.io/badge/回归门禁-382%20项断言全通-09090b?style=flat-square)](#验证与开发)
+[![Tests](https://img.shields.io/badge/回归门禁-394%20项断言全通-09090b?style=flat-square)](#验证与开发)
 [![License](https://img.shields.io/badge/许可证-GPLv2%2B-64748b?style=flat-square)](./LICENSE)
 
 [核心优势对比](#为什么我们比市面上的多语言插件更好) ·
@@ -25,6 +25,18 @@
 ---
 
 **核心一句话**：把传统多语言插件的“碎词机翻 + 大表慢查询 + 拖垮 Google 收录”彻底重写——**前台 `0` 次 SQL 查询、整句级母语语序重排、未满 `95%` 自动防收录保护、静态页一次精翻永久锁死、日更博客全自动翻译，并通过开放 REST API 原生支持任意 AI 编程工具（Cursor / Claude Code / Codex / Windsurf / ZCode / Antigravity 等）一键零 API 费远程接管与每日定时增量巡检。**
+
+---
+
+## v1.4.2 更新说明（体验闭环打磨：根治“挤牙膏”与 B 类假警报）
+
+1. **禁止扫到一半催复制 + 浏览器辅助推进 + `lang=all` 全语种并集一次拉齐**：
+   - 体检处于 `running` 态时自动置灰接管指令复制按钮，显示「全站扫描中 (X/Y)，完成后生成完整接管指令」，并新增 **前台浏览器辅助推进（AJAX 轮询 `POST /audit/tick`）**，开启 Cloudflare/缓存也不怕 WP-Cron 卡半路；
+   - `GET /batches?lang=all&only_dirty=1` 返回跨语种 `dirty_hashes_union` 与分语种 `missing_by_lang`，配合升级版一键接管提示词（先确认 `GET /audit/status` 为 `done`，未完则调 `POST /audit/tick` 跑完，再用 `lang=all` 一次全量精翻推回），实现发一句话一次毕业。
+2. **B 类 `data-*` 外语页二次消误报 + 一键忽略 + 仅 A 类标红**：
+   - 扩充忽略名单（`data-ari-sizes`/`data-sizes`/`data-search`/`data-filter`/`data-keywords`/`data-select-*`/`data-prefill-*`/`data-item-title`），并对疑似属性抽样比对首个外语渲染页（已本地化如 `data-sw-name` 自动消音）；
+   - 后台 B 类表每行新增 **「忽略此属性名」**（`POST /audit/ignore-attr` 持久化至 `ignored_data_attrs`），且纯 B 类只读提示不再触发红灯告警。
+3. **修复「已自动补齐归零」仍显示旧 A 类表格的误导 Bug（`UpgradeAuditor` + `Admin`）**：队列清零触发 `markAutoRepairedIfClean()` 时同步清空 `findings_a` / `class_a_pages` / `class_a_dirty_segments` 并记录已修复页数，后台在 `resolved_at > 0` 态绝不再渲染过期的“已自动入队”旧表格。
 
 ---
 
@@ -160,10 +172,10 @@
 
 1. **概览与 95% 收录大盘（Tab 1）**：实时查看各语种已锁词条数、平均覆盖率、Google 收录放行页数与异步队列进度。
 2. **按页三栏双语校对台（Tab 2）**：逐页精校译文自动升为 `status=2` 永久锁死，支持为不同语种单独指定替换图片/PDF 规格书 URL。
-3. **开放 22 个 REST API（`/wp-json/evolutiontranslate/v1/*`）与 WP-CLI**：
+3. **开放 24 个 REST API（`/wp-json/evolutiontranslate/v1/*`）与 WP-CLI**：
 
 <details>
-<summary><strong>点击展开：22 个 REST 接口清单与 WP-CLI 命令速查</strong></summary>
+<summary><strong>点击展开：24 个 REST 接口清单与 WP-CLI 命令速查</strong></summary>
 
 | # | 接口 | 方法 | 作用 |
 |---|---|---|---|
@@ -171,7 +183,7 @@
 | 2 | `/settings` | `GET` / `POST` | 读写品牌人设、术语锁、门禁阈值、安全总开关/IP 白名单或轮换密钥 |
 | 3 | `/rollback` | `POST` | 一键回滚上一次设置快照 |
 | 4 | `/pages` | `GET` | 列出已发布页面/文章在各语种下的覆盖率与索引放行状态 |
-| 5 | `/batches` | `GET` | 按页拉取整页语义包（Track A SEO + Track B `<b1>/<a1>` 正文 + `js_ui` 动态 JS 词条） |
+| 5 | `/batches` | `GET` | 按页拉取整页语义包（支持 `lang=all&only_dirty=1` 返回全语种 `dirty_hashes_union` / `missing_by_lang` + `js_ui`） |
 | 6 | `/inspector` | `GET` | 拉取单页三栏校对台详情与媒体/PDF 清单 |
 | 7 | `/push` | `POST` | 批量推回译文并重编快照，返回精确 `purged_urls` |
 | 8 | `/media` | `POST` | 保存或清空某语种的独立图片/PDF 替换映射并刷新该页缓存 |
@@ -186,9 +198,11 @@
 | 17 | `/snapshots/rebuild` | `POST` | 一键重建全部或指定语种编译快照、清 OPcache 并联动清 EvolutionCache |
 | 18 | `/audit/run` | `POST` | 手动启动全站分片漏翻体检（可选 `full_site` / `sync` / `notify`） |
 | 19 | `/audit/status` | `GET` | 读取最新升级/手动全站体检进度、A 类待补翻页与 B 类 `data-*` 提示明细 |
-| 20 | `/import-trp` | `GET` / `POST` | 预览并纯净回收 TranslatePress `status=2` 人工译文 |
-| 21 | `/test-llm` | `POST` | 实测大模型 API 连通性 |
-| 22 | `/profile/detect` | `POST` | 自动扫描首页 / About / Contact 生成品牌人设与合并术语锁 |
+| 20 | `/audit/tick` | `POST` | 同步推进 1 批全站体检（供后台浏览器加速轮询或 AI 代理推进至 `done`） |
+| 21 | `/audit/ignore-attr` | `POST` | 将指定技术 `data-*` 属性永久加入 `ignored_data_attrs` 并即时清除 B 类提示 |
+| 22 | `/import-trp` | `GET` / `POST` | 预览并纯净回收 TranslatePress `status=2` 人工译文 |
+| 23 | `/test-llm` | `POST` | 实测大模型 API 连通性 |
+| 24 | `/profile/detect` | `POST` | 自动扫描首页 / About / Contact 生成品牌人设与合并术语锁 |
 
 ```bash
 wp evot status                               # 查看各语种覆盖率、95% 门禁与队列状态
@@ -233,7 +247,7 @@ wp evolutiontranslate rotate_key             # 一键轮换 REST API 接管密�
 
 ## 验证与开发
 
-本插件自带零外部依赖的回归测试套件（`v1.4.1` 共 **382 项断言**）：
+本插件自带零外部依赖的回归测试套件（`v1.4.2` 共 **394 项断言**）：
 
 ```bash
 php -l evolution-translate.php

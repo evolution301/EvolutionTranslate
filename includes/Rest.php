@@ -148,7 +148,7 @@ final class Rest {
 	}
 
 	/**
-	 * Register all 22 REST endpoints.
+	 * Register all 24 REST endpoints.
 	 */
 	public static function registerRoutes(): void {
 		$auth = array( __CLASS__, 'checkAuth' );
@@ -352,6 +352,26 @@ final class Rest {
 
 		register_rest_route(
 			self::NS,
+			'/audit/tick',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'postAuditTick' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/audit/ignore-attr',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'postAuditIgnoreAttr' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
 			'/import-trp',
 			array(
 				array(
@@ -530,8 +550,9 @@ final class Rest {
 		$postIdReq = (int) $request->get_param( 'post_id' );
 		$limit     = max( 1, min( 20, (int) ( $request->get_param( 'limit' ) ?: 5 ) ) );
 		$onlyDirty = '0' !== (string) $request->get_param( 'only_dirty' );
+		$isAllLang = ( '' === $langReq || 'all' === $langReq );
 
-		$targets = ( '' !== $langReq && in_array( $langReq, Options::targetLangs(), true ) )
+		$targets = ( ! $isAllLang && in_array( $langReq, Options::targetLangs(), true ) )
 			? array( $langReq )
 			: Options::targetLangs();
 
@@ -641,6 +662,15 @@ final class Rest {
 						);
 					}
 					if ( ! $onlyDirty || $hasDirtyJs ) {
+						$jsUnion   = array();
+						$jsMissing = array();
+						foreach ( $jsStatus as $jlc => $jst ) {
+							$jdh               = (array) ( $jst['dirty_hashes'] ?? array() );
+							$jsMissing[ $jlc ] = $jdh;
+							foreach ( $jdh as $jh ) {
+								$jsUnion[ $jh ] = true;
+							}
+						}
 						$bundles[] = array(
 							'post_id'             => 0,
 							'source_url'          => home_url( '/' ),
@@ -652,6 +682,8 @@ final class Rest {
 							'segments'            => $jsSegs,
 							'media_assets'        => array(),
 							'lang_status'         => $jsStatus,
+							'dirty_hashes_union'  => array_keys( $jsUnion ),
+							'missing_by_lang'     => $jsMissing,
 						);
 					}
 				}
@@ -666,6 +698,7 @@ final class Rest {
 		return new \WP_REST_Response(
 			array(
 				'ok'           => true,
+				'lang_mode'    => $isAllLang ? 'all' : ( $targets[0] ?? 'all' ),
 				'target_langs' => $targets,
 				'prompt_rules' => $rules,
 				'count'        => count( $bundles ),
@@ -1205,6 +1238,42 @@ final class Rest {
 			),
 			200
 		);
+	}
+
+	/**
+	 * 13e) POST `/audit/tick`: Advance 1 bounded audit batch synchronously (browser AJAX helper or AI agent takeover) (v1.4.2).
+	 */
+	public static function postAuditTick( \WP_REST_Request $request ): \WP_REST_Response {
+		$data = (array) $request->get_json_params();
+		$st   = UpgradeAuditor::getState();
+		if ( 'running' !== (string) $st['status'] && ! empty( $data['auto_start'] ) ) {
+			$started = UpgradeAuditor::startManualAudit( ! empty( $data['full_site'] ), false, false );
+			if ( empty( $started['ok'] ) ) {
+				return new \WP_REST_Response( $started, 400 );
+			}
+		}
+		$next = UpgradeAuditor::runTick();
+		return new \WP_REST_Response(
+			array(
+				'ok'      => true,
+				'summary' => UpgradeAuditor::getSummary(),
+				'state'   => $next,
+			),
+			200
+		);
+	}
+
+	/**
+	 * 13f) POST `/audit/ignore-attr`: Permanently ignore a technical `data-*` attribute from Class-B audit hints (v1.4.2).
+	 */
+	public static function postAuditIgnoreAttr( \WP_REST_Request $request ): \WP_REST_Response {
+		$data = (array) $request->get_json_params();
+		if ( empty( $data ) ) {
+			$data = (array) $request->get_body_params();
+		}
+		$attr = isset( $data['attr'] ) ? (string) $data['attr'] : (string) $request->get_param( 'attr' );
+		$res  = UpgradeAuditor::ignoreDataAttr( $attr );
+		return new \WP_REST_Response( $res, ! empty( $res['ok'] ) ? 200 : 400 );
 	}
 
 	/**

@@ -23,8 +23,8 @@ Authenticate every request with header `X-EvolutionTranslate-Key: <48-char key f
    `POST /wp-json/evolutiontranslate/v1/settings` with `{"brand_context": "...", "protected_terms": "BrandName\nModelPrefix"}`
 3. **Optional Clean Import from Legacy TranslatePress**:
    `POST /wp-json/evolutiontranslate/v1/import-trp` with `{"mode": "human_only"}` (imports `status=2` human strings only; rejects `status=1` machine slop).
-4. **Pull Whole-Page Semantic Bundles**:
-   `GET /wp-json/evolutiontranslate/v1/batches?lang=es&limit=5&only_dirty=1`
+4. **Pull Whole-Page Semantic Bundles (All Languages in One Pass)**:
+   `GET /wp-json/evolutiontranslate/v1/batches?lang=all&only_dirty=1&limit=5` (returns cross-language `dirty_hashes_union` and per-language `missing_by_lang` so no language drops tail segments).
 5. **Translate via Dual-Track Rules**:
    - **Track A (`ctx` = `title` | `meta_desc` | `jsonld`)**: Perform native buyer keyword **Transcreation** (`title <= 65` chars, `meta_desc <= 158` chars).
    - **Track B (`ctx` = `block` | `body` | `alt` | `attr` | `js_ui`)**: Translate with full page awareness. Preserve `<b1>...</b1>`, `<a1>...</a1>`, `<em1>...</em1>`, `<span1>...</span1>` pairs intact while reordering phrases naturally for target grammar, and keep `{count}`-style JS placeholders inside `js_ui` strings intact. Keep all SKUs, certifications, and phone numbers verbatim.
@@ -34,7 +34,7 @@ Authenticate every request with header `X-EvolutionTranslate-Key: <48-char key f
    - Automatically recalculates page coverage (`>= 95%` unlocks `index, follow`, `hreflang`, and XML Sitemap!), compiles `O(1)` OPcache PHP snapshots, purges `EvolutionCache`, and returns exact `purged_urls` for optional edge/Cloudflare invalidation.
 7. **Zero-API-Key Incremental Auto-Check, Theme Watcher & Post-Upgrade Audit (`v1.4.0+`)**:
    - `GET /wp-json/evolutiontranslate/v1/queue/pending` — millisecond-fast heartbeat (zero DOM scan, also runs `<5ms` throttled theme PHP template fingerprint check for `reason='theme_changed'` and exposes `upgrade_audit` summary). If `pending_posts === 0`, exit silently with zero wasted LLM work; otherwise pull only those changed `post_id` bundles, push `status=2`, and drain the queue (which also silences the fallback email digest & closes the upgrade audit notice automatically).
-   - `POST /wp-json/evolutiontranslate/v1/audit/run` & `GET /wp-json/evolutiontranslate/v1/audit/status` — trigger or inspect chunked site-wide missing-translation audits (Class A auto-enqueued + Class B read-only `data-*` prose hints).
+   - `POST /wp-json/evolutiontranslate/v1/audit/run`, `GET /wp-json/evolutiontranslate/v1/audit/status`, `POST /wp-json/evolutiontranslate/v1/audit/tick` (advance running audit synchronously until `done`), & `POST /wp-json/evolutiontranslate/v1/audit/ignore-attr` — manage chunked site-wide missing-translation audits (Class A auto-enqueued + Class B target-lang-verified read-only `data-*` hints).
    - `POST /wp-json/evolutiontranslate/v1/snapshots/rebuild` — rebuild all (or per-`lang`) `O(1)` compiled PHP snapshots, invalidate OPcache, and purge `EvolutionCache`.
 
 ---

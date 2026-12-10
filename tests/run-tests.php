@@ -1,6 +1,6 @@
 <?php
 /**
- * Self-contained portable unit & pipeline test suite for EvolutionTranslate v1.4.1.
+ * Self-contained portable unit & pipeline test suite for EvolutionTranslate v1.4.2.
  * Runs in pure PHP 7.4+ without requiring a live MySQL instance (for CI & pre-packaging gates).
  */
 
@@ -8,7 +8,7 @@ declare(strict_types=1);
 
 define( 'ABSPATH', __DIR__ . '/' );
 define( 'WP_CONTENT_DIR', sys_get_temp_dir() . '/evot_test_wp_content_' . getmypid() );
-define( 'EVOT_VERSION', '1.4.1' );
+define( 'EVOT_VERSION', '1.4.2' );
 define( 'EVOT_FILE', dirname( __DIR__ ) . '/evolution-translate.php' );
 define( 'EVOT_DIR', dirname( __DIR__ ) . '/' );
 define( 'EVOT_CACHE_DIR', WP_CONTENT_DIR . '/cache/evolution-translate/' );
@@ -2374,6 +2374,134 @@ $classBNoiseHtml = '<html><body>'
 	. '</body></html>';
 $classBFinds = \EvolutionTranslate\DomExtractor::detectSuspiciousDataAttrs( $classBNoiseHtml );
 evot_assert( 1 === count( $classBFinds ) && 'data-desc' === ( $classBFinds[0]['attr'] ?? '' ), 'v1.4.0 Class-B heuristic ignores data-ari-sizes/data-sizes/media-query sizes and data-search/data-filter/data-keywords while still flagging real prose data-desc' );
+
+// =========================================================================
+// Test 34: v1.4.2 UX Polish — `lang=all` union, Class-B prefix & localized-page verification, 1-click ignore, non-red Class-B, `/audit/tick`.
+// =========================================================================
+// 34a. `dirty_hashes_union` & `missing_by_lang` across multiple target languages (never drops single-lang tail segments).
+\EvolutionTranslate\Options::patch( array( 'target_langs' => array( 'es', 'ar' ), 'ignored_data_attrs' => array() ) );
+$uHtml = '<html><body><h1>Modular Sofa Tail Check</h1><p>Spanish missing tail paragraph</p><p>Arabic missing tail paragraph</p></body></html>';
+file_put_contents(
+	EVOT_CACHE_DIR . 'es/global.php',
+	"<?php\ndefined( 'ABSPATH' ) || exit;\nreturn " . var_export(
+		array(
+			sha1( 'Modular Sofa Tail Check' )     => 'Comprobación modular',
+			sha1( 'Arabic missing tail paragraph' ) => 'Párrafo ya traducido al español',
+		),
+		true
+	) . ";\n"
+);
+file_put_contents(
+	EVOT_CACHE_DIR . 'ar/global.php',
+	"<?php\ndefined( 'ABSPATH' ) || exit;\nreturn " . var_export(
+		array(
+			sha1( 'Modular Sofa Tail Check' )      => 'فحص الأريكة',
+			sha1( 'Spanish missing tail paragraph' ) => 'فقرة مترجمة للعربية',
+		),
+		true
+	) . ";\n"
+);
+$uBundle = \EvolutionTranslate\DomExtractor::extractBundle( 0, 'https://example.com/', array( 'es', 'ar' ), $uHtml );
+evot_assert( 2 === count( $uBundle['dirty_hashes_union'] ?? array() ), 'v1.4.2 extractBundle computes cross-language dirty_hashes_union covering all missing tails' );
+evot_assert( 1 === count( $uBundle['missing_by_lang']['es'] ?? array() ) && 1 === count( $uBundle['missing_by_lang']['ar'] ?? array() ), 'v1.4.2 extractBundle returns accurate per-language missing_by_lang map' );
+
+// 34b. Class-B built-in prefix ignores (`data-select-*`, `data-prefill-*`, `data-item-title`) + secondary target-language verification (`data-sw-name`).
+$srcHtmlB2 = '<html><body>'
+	. '<div data-select-material="Italian top grain leather choice" '
+	. 'data-prefill-note="Request custom hotel quote today" '
+	. 'data-item-title="Modular Corner Sofa M2059" '
+	. 'data-sw-name="Full Grain Italian Leather" '
+	. 'data-desc="Handcrafted luxury modular sofa for hotels">Card</div>'
+	. '</body></html>';
+$trHtmlB2 = '<html><body>'
+	. '<div data-sw-name="Cuero italiano de plena flor" '
+	. 'data-desc="Handcrafted luxury modular sofa for hotels">Tarjeta</div>'
+	. '</body></html>';
+$b2Finds = \EvolutionTranslate\DomExtractor::detectSuspiciousDataAttrs( $srcHtmlB2, 15, $trHtmlB2 );
+evot_assert( 1 === count( $b2Finds ) && 'data-desc' === ( $b2Finds[0]['attr'] ?? '' ), 'v1.4.2 Class-B ignores data-select-*/data-prefill-*/data-item-title and suppresses already-localized data-sw-name via target-lang check' );
+
+// 34c. Pure Class-B hints do NOT set red `has_issues=true` and 1-click `ignoreDataAttr()` persists + prunes live findings.
+update_option(
+	\EvolutionTranslate\UpgradeAuditor::STATE_OPT,
+	array(
+		'status'                 => 'done',
+		'mode'                   => 'upgrade',
+		'from_version'           => '1.4.1',
+		'to_version'             => '1.4.2',
+		'cursor'                 => 1,
+		'total_targets'          => 1,
+		'scanned'                => 1,
+		'queue_ids'              => array(),
+		'class_a_pages'          => 0,
+		'class_a_dirty_segments' => 0,
+		'class_b_count'          => 2,
+		'enqueued_jobs'          => 0,
+		'findings_a'             => array(),
+		'findings_b'             => array(
+			array( 'post_id' => 10, 'title' => 'Home', 'url' => 'https://example.com/', 'attr' => 'data-desc', 'sample' => 'Sample one two three' ),
+			array( 'post_id' => 11, 'title' => 'About', 'url' => 'https://example.com/about/', 'attr' => 'data-desc', 'sample' => 'Another one two three' ),
+		),
+		'email_sent_version'     => '',
+		'dismissed_version'      => '',
+		'notify_on_complete'     => true,
+		'started_at'             => time(),
+		'finished_at'            => time(),
+		'resolved_at'            => 0,
+	),
+	false
+);
+$sumOnlyB = \EvolutionTranslate\UpgradeAuditor::getSummary();
+evot_assert( false === $sumOnlyB['has_issues'] && true === $sumOnlyB['has_class_b_hints'], 'v1.4.2 pure Class-B hints never flag red has_issues=true' );
+
+$ignRes = \EvolutionTranslate\UpgradeAuditor::ignoreDataAttr( 'data-desc' );
+evot_assert( true === $ignRes['ok'] && 2 === (int) $ignRes['removed'] && 0 === (int) $ignRes['summary']['class_b_count'], 'v1.4.2 ignoreDataAttr persists ignored_data_attrs and removes matching Class-B rows immediately' );
+$afterIgnFinds = \EvolutionTranslate\DomExtractor::detectSuspiciousDataAttrs( $srcHtmlB2, 15, $trHtmlB2 );
+evot_assert( 0 === count( $afterIgnFinds ), 'v1.4.2 subsequent scans honor persisted ignored_data_attrs' );
+\EvolutionTranslate\Options::patch( array( 'ignored_data_attrs' => array() ) );
+
+// 34d. Verify new REST endpoints `/audit/tick`, `/audit/ignore-attr`, `lang=all` handling, Admin running lock & upgraded prompts.
+$restSrc142  = (string) file_get_contents( EVOT_DIR . 'includes/Rest.php' );
+$adminSrc142 = (string) file_get_contents( EVOT_DIR . 'includes/Admin.php' );
+$jsSrc142    = (string) file_get_contents( EVOT_DIR . 'includes/Assets/admin.js' );
+evot_assert( false !== strpos( $restSrc142, "'/audit/tick'" ) && false !== strpos( $restSrc142, "'/audit/ignore-attr'" ) && false !== strpos( $restSrc142, "'all' === \$langReq" ), 'v1.4.2 Rest registers /audit/tick, /audit/ignore-attr, and lang=all support' );
+evot_assert( false !== strpos( $adminSrc142, 'evotBtnAuditTickLoop' ) && false !== strpos( $adminSrc142, 'data-ignore-attr' ) && false !== strpos( $adminSrc142, 'batches?lang=all&only_dirty=1' ) && false !== strpos( $adminSrc142, '/audit/tick' ), 'v1.4.2 Admin disables copy while running, adds browser tick button, ignore button, and upgraded 1-shot AI prompt' );
+evot_assert( false !== strpos( $jsSrc142, '/audit/tick' ) && false !== strpos( $jsSrc142, '/audit/ignore-attr' ), 'v1.4.2 admin.js wires foreground audit tick poller and 1-click ignore-attr handler' );
+
+// 34e. `UpgradeAuditor::markAutoRepairedIfClean()` clears `findings_a`, `class_a_pages`, `class_a_dirty_segments` & Admin never renders stale Class-A rows after resolution.
+update_option(
+	\EvolutionTranslate\UpgradeAuditor::STATE_OPT,
+	array(
+		'status'                 => 'done',
+		'mode'                   => 'upgrade',
+		'from_version'           => '1.4.1',
+		'to_version'             => '1.4.2',
+		'cursor'                 => 3,
+		'total_targets'          => 3,
+		'scanned'                => 3,
+		'queue_ids'              => array(),
+		'class_a_pages'          => 2,
+		'class_a_dirty_segments' => 9,
+		'class_b_count'          => 0,
+		'enqueued_jobs'          => 4,
+		'findings_a'             => array(
+			array( 'post_id' => 10, 'title' => 'Home', 'url' => 'https://example.com/', 'langs' => array( 'es' ), 'dirty_count' => 5, 'min_coverage' => 88.0 ),
+			array( 'post_id' => 11, 'title' => 'About', 'url' => 'https://example.com/about/', 'langs' => array( 'ar' ), 'dirty_count' => 4, 'min_coverage' => 90.0 ),
+		),
+		'findings_b'             => array(),
+		'email_sent_version'     => '1.4.2',
+		'dismissed_version'      => '',
+		'notify_on_complete'     => true,
+		'started_at'             => time() - 60,
+		'finished_at'            => time() - 30,
+		'resolved_at'            => 0,
+	),
+	false
+);
+\EvolutionTranslate\UpgradeAuditor::markAutoRepairedIfClean();
+$stRepaired = \EvolutionTranslate\UpgradeAuditor::getState();
+evot_assert( ! empty( $stRepaired['resolved_at'] ) && empty( $stRepaired['findings_a'] ), 'v1.4.2 markAutoRepairedIfClean clears findings_a when queue drains' );
+evot_assert( 0 === (int) $stRepaired['class_a_pages'] && 0 === (int) $stRepaired['class_a_dirty_segments'] && 2 === (int) $stRepaired['resolved_pages'], 'v1.4.2 markAutoRepairedIfClean zeroes class_a_pages/dirty_segments and preserves resolved_pages telemetry' );
+evot_assert( false !== strpos( $adminSrc142, 'if ( $auResolved && ! $auIsRunning )' ) && false !== strpos( $adminSrc142, 'elseif ( ! empty( $auFindingsA ) && $auClassA > 0 )' ), 'v1.4.2 Admin never renders stale Class-A table once resolved_at is set' );
 
 // Clean temporary test directory.
 $it = new RecursiveIteratorIterator(
