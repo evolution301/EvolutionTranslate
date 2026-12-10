@@ -85,6 +85,7 @@ final class UpgradeAuditor {
 				'resolved_at'            => 0,
 				'resolved_pages'         => 0,
 				'resolved_segments'      => 0,
+				'resolved_history'       => array(),
 			),
 			is_array( $raw ) ? $raw : array()
 		);
@@ -111,8 +112,9 @@ final class UpgradeAuditor {
 			'started_at'             => (int) $s['started_at'],
 			'finished_at'            => (int) $s['finished_at'],
 			'resolved_at'            => (int) $s['resolved_at'],
-			// v1.4.2: Only real untranslated Class-A pages flag red `has_issues`; Class-B hints are surfaced separately.
+			// v1.4.2+: Only real untranslated Class-A pages flag red `has_issues`; Class-B hints are surfaced separately.
 			'has_issues'             => ( (int) $s['class_a_pages'] > 0 ) && empty( $s['resolved_at'] ),
+			'has_b_hints'            => ( (int) $s['class_b_count'] > 0 ),
 			'has_class_b_hints'      => ( (int) $s['class_b_count'] > 0 ),
 		);
 	}
@@ -295,6 +297,7 @@ final class UpgradeAuditor {
 			$state['resolved_at']       = time();
 			$state['resolved_pages']    = max( (int) $state['class_a_pages'], count( (array) $state['findings_a'] ) );
 			$state['resolved_segments'] = (int) $state['class_a_dirty_segments'];
+			$state['resolved_history']  = array_slice( (array) $state['findings_a'], 0, 20 );
 		}
 		$state['findings_a']             = array();
 		$state['class_a_pages']          = 0;

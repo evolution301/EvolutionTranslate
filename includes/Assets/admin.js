@@ -1,4 +1,4 @@
-/* EvolutionTranslate v1.4.2 — VI 2.0 Admin Console Controller (Zero external deps) */
+/* EvolutionTranslate v1.4.3 — VI 2.0 Admin Console Controller (Zero external deps) */
 (function () {
   'use strict';
 
@@ -1023,64 +1023,74 @@
       });
     }
 
-    // v1.4.2: Foreground AJAX tick poller so Cloudflare/cache sites never get stuck mid-audit waiting for WP-Cron.
+    // v1.4.3: Auto-silent 2s AJAX tick poller whenever the audit card opens in `running` state (no waiting on cached WP-Cron).
+    var auditCard = document.getElementById('evotAuditCard');
     var auditTickLoopOn = false;
+    var auditTickTimer = null;
     var btnAuditTick = document.getElementById('evotBtnAuditTickLoop');
-    if (btnAuditTick) {
+    if (auditCard && btnAuditTick) {
+      var box = document.getElementById('evotAuditTickBox');
+      var chip = document.getElementById('evotAuditStatusChip');
+      var copyBtn = document.getElementById('evotBtnCopyAuditPrompt');
+
+      function tickStep() {
+        if (!auditTickLoopOn) return;
+        api('/audit/tick', 'POST', {}).then(function (res) {
+          if (!res || !res.ok || !res.summary) {
+            auditTickLoopOn = false;
+            btnAuditTick.textContent = '继续自动推进';
+            if (box) box.textContent = '推进异常，可点击继续自动推进重试。';
+            return;
+          }
+          var sm = res.summary;
+          var total = Math.max(sm.scanned || 0, sm.total_targets || 0);
+          var prog = (sm.scanned || 0) + '/' + total;
+          if (chip) chip.textContent = sm.status === 'done' ? ((sm.class_a_pages || 0) > 0 ? ('A类待补翻 ' + sm.class_a_pages + ' 页') : '全站无未译内容') : ('扫描中 (' + prog + ')');
+          if (copyBtn && sm.status === 'running') {
+            copyBtn.textContent = '扫描中 (' + prog + ')，完成后可一键复制';
+          }
+          if (box) {
+            box.style.display = 'block';
+            box.textContent = '已扫描 ' + prog + ' 页 · A 类待补翻 ' + (sm.class_a_pages || 0) + ' 页 · 开发者参考提示 ' + (sm.class_b_count || 0) + ' 条';
+          }
+          if (sm.status === 'done') {
+            auditTickLoopOn = false;
+            toast('全站漏翻体检已全部完成，正在刷新呈现完整报告与接管指令！');
+            setTimeout(function () { window.location.reload(); }, 900);
+            return;
+          }
+          if (auditTickLoopOn) {
+            auditTickTimer = setTimeout(tickStep, 2000);
+          }
+        }).catch(function () {
+          auditTickLoopOn = false;
+          btnAuditTick.textContent = '继续自动推进';
+          if (box) box.textContent = '网络请求中断，可点击继续自动推进（进度已持久化不重扫）。';
+        });
+      }
+
+      function startAuditPoller(initialDelayMs) {
+        if (auditTickLoopOn) return;
+        auditTickLoopOn = true;
+        btnAuditTick.textContent = '暂停自动推进';
+        if (box) box.style.display = 'block';
+        auditTickTimer = setTimeout(tickStep, initialDelayMs);
+      }
+
       btnAuditTick.addEventListener('click', function () {
-        var box = document.getElementById('evotAuditTickBox');
-        var chip = document.getElementById('evotAuditStatusChip');
-        var copyBtn = document.getElementById('evotBtnCopyAuditPrompt');
         if (auditTickLoopOn) {
           auditTickLoopOn = false;
-          btnAuditTick.textContent = '继续前台推进下一批';
-          toast('已暂停前台推进，当前批次结束后停止。');
+          if (auditTickTimer) clearTimeout(auditTickTimer);
+          btnAuditTick.textContent = '继续自动推进';
+          toast('已暂停自动推进，可随时继续。');
           return;
         }
-        auditTickLoopOn = true;
-        btnAuditTick.textContent = '暂停前台推进';
-        if (box) {
-          box.style.display = 'block';
-          box.textContent = '正在由浏览器辅助推进全站漏翻体检（每批 ≤8 页 / ≤8 秒）...';
-        }
-        function tickStep() {
-          if (!auditTickLoopOn) return;
-          api('/audit/tick', 'POST', {}).then(function (res) {
-            if (!res || !res.ok || !res.summary) {
-              auditTickLoopOn = false;
-              btnAuditTick.textContent = '重试前台推进下一批';
-              if (box) box.textContent = '推进异常，请稍后重试。';
-              toast('推进失败，请检查网络连接。');
-              return;
-            }
-            var sm = res.summary;
-            var total = Math.max(sm.scanned || 0, sm.total_targets || 0);
-            var prog = (sm.scanned || 0) + '/' + total;
-            if (chip) chip.textContent = sm.status === 'done' ? ('体检完成：A类 ' + (sm.class_a_pages || 0) + ' 页') : ('全站扫描中 (' + prog + ')');
-            if (copyBtn && sm.status === 'running') {
-              copyBtn.textContent = '全站扫描中 (' + prog + ')，完成后生成完整接管指令';
-            }
-            if (box) {
-              box.textContent = '已扫描 ' + prog + ' 页 · A 类待补翻 ' + (sm.class_a_pages || 0) + ' 页 · B 类只读提示 ' + (sm.class_b_count || 0) + ' 条';
-            }
-            if (sm.status === 'done') {
-              auditTickLoopOn = false;
-              toast('全站漏翻体检已全部完成，正在刷新呈现完整报告与接管指令！');
-              setTimeout(function () { window.location.reload(); }, 900);
-              return;
-            }
-            if (auditTickLoopOn) {
-              setTimeout(tickStep, 500);
-            }
-          }).catch(function () {
-            auditTickLoopOn = false;
-            btnAuditTick.textContent = '继续前台推进下一批';
-            if (box) box.textContent = '网络请求中断，可点击继续推进（进度已持久化不重扫）。';
-            toast('网络中断，可随时点击续跑。');
-          });
-        }
-        tickStep();
+        startAuditPoller(200);
       });
+
+      if (auditCard.getAttribute('data-audit-status') === 'running') {
+        startAuditPoller(2000);
+      }
     }
 
     // v1.4.2: 1-click permanently ignore technical `data-*` attribute from Class-B audit hints.

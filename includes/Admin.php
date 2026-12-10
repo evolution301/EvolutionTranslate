@@ -662,21 +662,19 @@ final class Admin {
 						<div class="evos-card evos-mt-14" id="evotAuditCard" data-audit-status="<?php echo esc_attr( $auStatus ); ?>">
 							<div class="evos-card__head">
 								<div>
-									<h2>全站漏翻与 data-* 属性体检中心（v1.4.2）</h2>
-									<p class="evos-hint">插件升级后自动异步分片巡检（每批 &le;8 页 / &le;8 秒），仅 A 类待译页标红；B 类经外语渲染页二次校验自动消误报并支持一键永久忽略。</p>
+									<h2>全站漏翻与 data-* 属性体检中心（v1.4.3）</h2>
+									<p class="evos-hint">插件升级后自动异步分片巡检（打开本页自动每 2 秒静默推进直至完成），仅 A 类待译页标红；B 类经外语页二次核验消误报并默认折叠展示。</p>
 								</div>
 								<span class="evos-chip" id="evotAuditStatusChip">
 									<span class="evos-dot <?php echo esc_attr( $auDotCls ); ?>"></span>
 									<?php
 									if ( $auIsRunning ) {
-										echo '全站扫描中 (' . esc_html( $auScanLabel ) . ')';
+										echo '扫描中 (' . esc_html( $auScanLabel ) . ')';
 									} elseif ( 'done' === $auStatus ) {
-										if ( $auResolved ) {
-											echo '已自动补齐归零';
-										} elseif ( $auClassA > 0 ) {
-											echo 'A类待补翻 ' . $auClassA . ' 页' . ( $auClassB > 0 ? ' · B类提示 ' . $auClassB . ' 条' : '' );
+										if ( $auClassA > 0 && ! $auResolved ) {
+											echo 'A类待补翻 ' . $auClassA . ' 页';
 										} else {
-											echo 'A类 0 漏翻（通过）' . ( $auClassB > 0 ? ' · B类参考 ' . $auClassB . ' 条' : '' );
+											echo '全站无未译内容';
 										}
 									} else {
 										echo '待运行体检';
@@ -687,8 +685,8 @@ final class Admin {
 
 							<div class="evos-btn-row evos-mt-10" style="flex-wrap:wrap;">
 								<?php if ( $auIsRunning ) : ?>
-									<button type="button" class="evos-btn evos-btn--pri" id="evotBtnAuditTickLoop">前台辅助推进下一批（自动跑完）</button>
-									<button type="button" class="evos-btn evos-btn--sec" id="evotBtnCopyAuditPrompt" disabled title="全站扫描完成后将自动解锁完整接管指令">全站扫描中 (<?php echo esc_html( $auScanLabel ); ?>)，完成后生成完整接管指令</button>
+									<button type="button" class="evos-btn evos-btn--pri" id="evotBtnAuditTickLoop">暂停自动推进</button>
+									<button type="button" class="evos-btn evos-btn--sec" id="evotBtnCopyAuditPrompt" disabled title="全站扫描完成后将自动解锁完整接管指令">扫描中 (<?php echo esc_html( $auScanLabel ); ?>)，完成后可一键复制</button>
 								<?php else : ?>
 									<button type="button" class="evos-btn evos-btn--pri" id="evotBtnRunAudit">手动重跑全站体检</button>
 									<button type="button" class="evos-btn evos-btn--sec" id="evotBtnRunAuditFull">深度全量体检（扩大上限）</button>
@@ -696,7 +694,11 @@ final class Admin {
 								<?php endif; ?>
 								<button type="button" class="evos-btn evos-btn--sec" id="evotBtnRebuildSnapshots">重建全部 O(1) 快照并清缓存</button>
 							</div>
-							<div id="evotAuditTickBox" style="display:none;margin-top:10px;padding:10px 12px;border:1px solid var(--evos-border);border-radius:8px;background:var(--evos-page);font-size:12.5px;"></div>
+							<div id="evotAuditTickBox" style="<?php echo $auIsRunning ? 'display:block;' : 'display:none;'; ?>margin-top:10px;padding:10px 12px;border:1px solid var(--evos-border);border-radius:8px;background:var(--evos-page);font-size:12.5px;">
+								<?php if ( $auIsRunning ) : ?>
+									正在后台自动分片推进体检（<?php echo esc_html( $auScanLabel ); ?>），保持本页打开将每 2 秒静默推进一批直至完成…
+								<?php endif; ?>
+							</div>
 
 							<?php if ( $auResolved && ! $auIsRunning ) : ?>
 								<?php $auResPages = (int) ( $auditState['resolved_pages'] ?? 0 ); ?>
@@ -736,16 +738,18 @@ final class Admin {
 							<?php endif; ?>
 
 							<?php if ( ! empty( $auFindingsB ) ) : ?>
-								<div class="evos-mt-14" id="evotAuditClassBWrap">
-									<div class="evos-lbl" style="margin-bottom:6px;">B 类 · 只读 <code>data-*</code> 参考提示（不标红、未盲目改写，共 <span id="evotAuditClassBCnt"><?php echo $auClassB; ?></span> 条）</div>
-									<div class="evos-tbl-wrap">
+								<details class="evos-mt-14" id="evotAuditClassBWrap" style="border:1px solid var(--evos-border);border-radius:10px;padding:10px 12px;background:var(--evos-page);">
+									<summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:#52525B;list-style:none;">
+										开发者参考提示（不影响收录与翻译，共 <span id="evotAuditClassBCnt"><?php echo $auClassB; ?></span> 条 · 点击展开查看或一键忽略）
+									</summary>
+									<div class="evos-tbl-wrap evos-mt-10" style="background:#FFFFFF;border-radius:8px;">
 										<table class="evos-tbl" id="evotAuditClassBTable">
 											<thead>
 												<tr>
 													<th>所在页面</th>
 													<th>属性名</th>
 													<th>内容摘录（建议改用 data-evot-* 或直接忽略技术属性）</th>
-													<th style="width:116px;">操作</th>
+													<th style="width:124px;">操作</th>
 												</tr>
 											</thead>
 											<tbody>
@@ -756,14 +760,14 @@ final class Admin {
 														<td class="evos-mono"><?php echo esc_html( $fbAttr ); ?></td>
 														<td><?php echo esc_html( (string) ( $fb['sample'] ?? '' ) ); ?></td>
 														<td>
-															<button type="button" class="evos-btn evos-btn--sec" style="padding:4px 9px;font-size:11.5px;" data-ignore-attr="<?php echo esc_attr( $fbAttr ); ?>">忽略此属性名</button>
+															<button type="button" class="evos-btn evos-btn--sec" style="padding:4px 9px;font-size:11.5px;" data-ignore-attr="<?php echo esc_attr( $fbAttr ); ?>">忽略此类属性</button>
 														</td>
 													</tr>
 												<?php endforeach; ?>
 											</tbody>
 										</table>
 									</div>
-								</div>
+								</details>
 							<?php endif; ?>
 						</div>
 					</div>

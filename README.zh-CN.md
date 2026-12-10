@@ -10,7 +10,7 @@
 [![WordPress](https://img.shields.io/badge/WordPress-5.8%2B-0f172a?style=flat-square)](https://wordpress.org/)
 [![PHP](https://img.shields.io/badge/PHP-7.4%2B-4f46e5?style=flat-square)](https://www.php.net/)
 [![Security](https://img.shields.io/badge/红队加固-5层REST防爆破%20%2B%20零XSS%20%2B%20SSRF锁-16a34a?style=flat-square)](./SECURITY.md)
-[![Tests](https://img.shields.io/badge/回归门禁-394%20项断言全通-09090b?style=flat-square)](#验证与开发)
+[![Tests](https://img.shields.io/badge/回归门禁-396%20项断言全通-09090b?style=flat-square)](#验证与开发)
 [![License](https://img.shields.io/badge/许可证-GPLv2%2B-64748b?style=flat-square)](./LICENSE)
 
 [核心优势对比](#为什么我们比市面上的多语言插件更好) ·
@@ -247,7 +247,7 @@ wp evolutiontranslate rotate_key             # 一键轮换 REST API 接管密�
 
 ## 验证与开发
 
-本插件自带零外部依赖的回归测试套件（`v1.4.2` 共 **394 项断言**）：
+本插件自带零外部依赖的回归测试套件（`v1.4.3` 共 **396 项断言**）：
 
 ```bash
 php -l evolution-translate.php

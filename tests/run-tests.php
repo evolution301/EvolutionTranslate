@@ -1,6 +1,6 @@
 <?php
 /**
- * Self-contained portable unit & pipeline test suite for EvolutionTranslate v1.4.2.
+ * Self-contained portable unit & pipeline test suite for EvolutionTranslate v1.4.3.
  * Runs in pure PHP 7.4+ without requiring a live MySQL instance (for CI & pre-packaging gates).
  */
 
@@ -8,7 +8,7 @@ declare(strict_types=1);
 
 define( 'ABSPATH', __DIR__ . '/' );
 define( 'WP_CONTENT_DIR', sys_get_temp_dir() . '/evot_test_wp_content_' . getmypid() );
-define( 'EVOT_VERSION', '1.4.2' );
+define( 'EVOT_VERSION', '1.4.3' );
 define( 'EVOT_FILE', dirname( __DIR__ ) . '/evolution-translate.php' );
 define( 'EVOT_DIR', dirname( __DIR__ ) . '/' );
 define( 'EVOT_CACHE_DIR', WP_CONTENT_DIR . '/cache/evolution-translate/' );
@@ -2451,7 +2451,7 @@ update_option(
 	false
 );
 $sumOnlyB = \EvolutionTranslate\UpgradeAuditor::getSummary();
-evot_assert( false === $sumOnlyB['has_issues'] && true === $sumOnlyB['has_class_b_hints'], 'v1.4.2 pure Class-B hints never flag red has_issues=true' );
+evot_assert( false === $sumOnlyB['has_issues'] && true === $sumOnlyB['has_class_b_hints'] && true === $sumOnlyB['has_b_hints'], 'v1.4.3 pure Class-B hints never flag red has_issues=true and expose has_b_hints=true' );
 
 $ignRes = \EvolutionTranslate\UpgradeAuditor::ignoreDataAttr( 'data-desc' );
 evot_assert( true === $ignRes['ok'] && 2 === (int) $ignRes['removed'] && 0 === (int) $ignRes['summary']['class_b_count'], 'v1.4.2 ignoreDataAttr persists ignored_data_attrs and removes matching Class-B rows immediately' );
@@ -2499,9 +2499,11 @@ update_option(
 );
 \EvolutionTranslate\UpgradeAuditor::markAutoRepairedIfClean();
 $stRepaired = \EvolutionTranslate\UpgradeAuditor::getState();
-evot_assert( ! empty( $stRepaired['resolved_at'] ) && empty( $stRepaired['findings_a'] ), 'v1.4.2 markAutoRepairedIfClean clears findings_a when queue drains' );
+evot_assert( ! empty( $stRepaired['resolved_at'] ) && empty( $stRepaired['findings_a'] ) && 2 === count( (array) ( $stRepaired['resolved_history'] ?? array() ) ), 'v1.4.3 markAutoRepairedIfClean clears findings_a and archives summary into resolved_history' );
 evot_assert( 0 === (int) $stRepaired['class_a_pages'] && 0 === (int) $stRepaired['class_a_dirty_segments'] && 2 === (int) $stRepaired['resolved_pages'], 'v1.4.2 markAutoRepairedIfClean zeroes class_a_pages/dirty_segments and preserves resolved_pages telemetry' );
 evot_assert( false !== strpos( $adminSrc142, 'if ( $auResolved && ! $auIsRunning )' ) && false !== strpos( $adminSrc142, 'elseif ( ! empty( $auFindingsA ) && $auClassA > 0 )' ), 'v1.4.2 Admin never renders stale Class-A table once resolved_at is set' );
+evot_assert( false !== strpos( $adminSrc142, '<details class="evos-mt-14" id="evotAuditClassBWrap"' ) && false !== strpos( $adminSrc142, '全站无未译内容' ), 'v1.4.3 Admin collapses Class-B hints inside <details> and shows clean green status when Class-A is 0' );
+evot_assert( false !== strpos( $jsSrc142, "startAuditPoller(2000)" ) && false !== strpos( $jsSrc142, "setTimeout(tickStep, 2000)" ), 'v1.4.3 admin.js auto-polls /audit/tick every 2s whenever Dashboard opens in running state' );
 
 // Clean temporary test directory.
 $it = new RecursiveIteratorIterator(

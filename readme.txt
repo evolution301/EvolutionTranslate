@@ -4,7 +4,7 @@ Tags: translation, multilingual, seo, hreflang, ai-localization
 Requires at least: 5.8
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 1.4.2
+Stable tag: 1.4.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -15,6 +15,9 @@ AI-native whole-page semantic localization engine with O(1) compiled PHP snapsho
 EvolutionTranslate replaces bloated legacy translation plugins with an O(1) zero-SQL compiled snapshot architecture, whole-sentence inline-tag reordering, a 95% Readiness Indexation Gate, Contact Form 7 inquiry language attribution, and native EvolutionCache synergy.
 
 == Changelog ==
+
+= 1.4.3 =
+* Added automatic 2-second silent AJAX polling (`POST /audit/tick`) whenever the Dashboard opens during a `running` audit, collapsed Class-B developer hints into a neutral `<details>` panel, exposed `has_b_hints`, and archived cleared Class-A items into `resolved_history`.
 
 = 1.4.2 =
 * Prevented copying incomplete AI takeover prompts while site-wide audit is `running`, added foreground browser AJAX tick poller (`POST /audit/tick`) for cached/Cloudflare sites, and added `GET /batches?lang=all&only_dirty=1` with `dirty_hashes_union` and `missing_by_lang`.

@@ -2,6 +2,12 @@
 
 All notable changes to **EvolutionTranslate** are documented in this file.
 
+## [1.4.3] - 2026-12-10
+
+### Improved
+- **Auto-Silent 2s Audit Poller (`Admin`, `admin.js`)**: Opening the Dashboard while a post-upgrade or manual audit is `running` now automatically polls `POST /audit/tick` every 2 seconds until completion (with pause/resume toggle), eliminating manual clicks on cached/Cloudflare sites.
+- **Collapsible Neutral Class-B Hints & `has_b_hints` (`UpgradeAuditor`, `Admin`)**: Added `has_b_hints` to audit summary telemetry, switched Dashboard Class-B hints into a collapsed-by-default `<details>` developer note panel, displayed a clean green **「全站无未译内容」** badge when `class_a_pages === 0`, and archived cleared Class-A items into `resolved_history`.
+
 ## [1.4.2] - 2026-12-10
 
 ### Improved (UX Polish & False-Positive Elimination)
