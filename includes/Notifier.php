@@ -357,6 +357,108 @@ final class Notifier {
 	}
 
 	/**
+	 * Send an immediate consolidated post-upgrade audit email when Class-A or Class-B issues are found (v1.4.0).
+	 * Zero plaintext API key leakage; caller (`UpgradeAuditor`) enforces per-version deduplication.
+	 *
+	 * @param array<string,mixed> $auditState Completed `UpgradeAuditor::getState()` array.
+	 * @return array<string,mixed>
+	 */
+	public static function sendUpgradeAuditEmail( array $auditState ): array {
+		$classAPages = (int) ( $auditState['class_a_pages'] ?? 0 );
+		$classADirty = (int) ( $auditState['class_a_dirty_segments'] ?? 0 );
+		$classBCount = (int) ( $auditState['class_b_count'] ?? 0 );
+		if ( $classAPages <= 0 && $classBCount <= 0 ) {
+			return array( 'ok' => true, 'sent' => false, 'reason' => 'no_issues' );
+		}
+
+		$recipients = Options::notifyRecipients();
+		if ( empty( $recipients ) ) {
+			return array( 'ok' => false, 'sent' => false, 'reason' => 'no_recipients' );
+		}
+
+		$siteName = function_exists( 'get_bloginfo' ) ? (string) get_bloginfo( 'name' ) : 'WordPress Site';
+		if ( function_exists( 'wp_specialchars_decode' ) ) {
+			$siteName = wp_specialchars_decode( $siteName, ENT_QUOTES );
+		}
+		if ( '' === trim( $siteName ) ) {
+			$siteName = (string) wp_parse_url( home_url( '/' ), PHP_URL_HOST );
+		}
+
+		$fromVer  = (string) ( $auditState['from_version'] ?? '' );
+		$toVer    = (string) ( $auditState['to_version'] ?? EVOT_VERSION );
+		$scanned  = (int) ( $auditState['scanned'] ?? 0 );
+		$restBase = function_exists( 'rest_url' ) ? rtrim( (string) rest_url( Rest::NS ), '/' ) : rtrim( home_url( '/wp-json/' . Rest::NS ), '/' );
+		$adminUrl = function_exists( 'admin_url' ) ? admin_url( 'admin.php?page=evolution-translate&tab=takeover' ) : home_url( '/wp-admin/' );
+
+		$rowsA = '';
+		foreach ( array_slice( (array) ( $auditState['findings_a'] ?? array() ), 0, 20 ) as $fa ) {
+			$langsUpper = array_map( 'strtoupper', (array) ( $fa['langs'] ?? array() ) );
+			$rowsA     .= '<tr>'
+				. '<td style="padding:8px 10px;border-bottom:1px solid #E4E4E7;font-size:13px;"><a href="' . esc_url( (string) ( $fa['url'] ?? '' ) ) . '" style="color:#09090B;text-decoration:none;font-weight:600;">' . esc_html( (string) ( $fa['title'] ?? '#' ) ) . '</a></td>'
+				. '<td style="padding:8px 10px;border-bottom:1px solid #E4E4E7;font-size:12px;font-family:monospace;">' . esc_html( implode( ', ', $langsUpper ) ) . '</td>'
+				. '<td style="padding:8px 10px;border-bottom:1px solid #E4E4E7;font-size:12px;color:#52525B;">' . (int) ( $fa['dirty_count'] ?? 0 ) . ' 段（最低 ' . round( (float) ( $fa['min_coverage'] ?? 0 ), 1 ) . '%）</td>'
+				. '</tr>';
+		}
+
+		$rowsB = '';
+		foreach ( array_slice( (array) ( $auditState['findings_b'] ?? array() ), 0, 15 ) as $fb ) {
+			$rowsB .= '<tr>'
+				. '<td style="padding:8px 10px;border-bottom:1px solid #E4E4E7;font-size:12px;">' . esc_html( (string) ( $fb['title'] ?? '#' ) ) . '</td>'
+				. '<td style="padding:8px 10px;border-bottom:1px solid #E4E4E7;font-size:12px;font-family:monospace;color:#09090B;">' . esc_html( (string) ( $fb['attr'] ?? '' ) ) . '</td>'
+				. '<td style="padding:8px 10px;border-bottom:1px solid #E4E4E7;font-size:12px;color:#52525B;">' . esc_html( (string) ( $fb['sample'] ?? '' ) ) . '</td>'
+				. '</tr>';
+		}
+
+		$aiPrompt = sprintf(
+			'请使用已保存的本站 X-EvolutionTranslate-Key（绝不在邮件中暴露明文密钥），调用 %s/queue/pending 拉取 EvolutionTranslate v%s 升级体检发现的 %d 篇待补翻页面，按母语买手语义精翻并 POST %s/push 永久锁定（status=2），随后按返回的 purged_urls 刷新缓存。',
+			$restBase,
+			$toVer,
+			max( 1, $classAPages ),
+			$restBase
+		);
+
+		$verLabel = '' !== $fromVer && $fromVer !== $toVer ? "v{$fromVer} → v{$toVer}" : "v{$toVer}";
+		$subject  = sprintf( '[%s] EvolutionTranslate %s 全站漏翻体检报告：%d 页待补翻 / %d 条属性提示', $siteName, $verLabel, $classAPages, $classBCount );
+
+		$html = '<!doctype html><html><body style="margin:0;padding:24px;background:#F4F4F5;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;color:#09090B;">'
+			. '<div style="max-width:660px;margin:0 auto;background:#FFFFFF;border:1px solid #E4E4E7;border-radius:12px;padding:26px;">'
+			. '<div style="font-size:12px;letter-spacing:0.06em;text-transform:uppercase;color:#71717A;margin-bottom:6px;">EVOLUTIONTRANSLATE · POST-UPGRADE AUDIT (' . esc_html( $verLabel ) . ')</div>'
+			. '<h2 style="margin:0 0 10px;font-size:19px;color:#09090B;">全站扫描完成（共 ' . $scanned . ' 页）：' . $classAPages . ' 页待补翻（' . $classADirty . ' 段）· ' . $classBCount . ' 条疑似 data-* 属性提示</h2>'
+			. '<p style="margin:0 0 16px;font-size:13.5px;line-height:1.65;color:#27272A;">A 类可直接补翻项已自动送入待译队列（已开启 Mode B API 引擎将自动补齐，模式 A 定时 AI 巡检下次心跳将直接接手）；B 类为未列入白名单但含英文长句的 <code>data-*</code> 属性，仅供主题代码核查，插件未擅自改写。</p>';
+
+		if ( '' !== $rowsA ) {
+			$html .= '<h3 style="margin:14px 0 8px;font-size:14px;color:#09090B;">A 类 · 可直接补翻页面（已自动入队）</h3>'
+				. '<table style="width:100%;border-collapse:collapse;border:1px solid #E4E4E7;margin-bottom:14px;">'
+				. '<thead><tr style="background:#FAFAFA;"><th style="text-align:left;padding:8px 10px;border-bottom:1px solid #E4E4E7;font-size:12px;color:#52525B;">页面</th><th style="text-align:left;padding:8px 10px;border-bottom:1px solid #E4E4E7;font-size:12px;color:#52525B;">缺失语种</th><th style="text-align:left;padding:8px 10px;border-bottom:1px solid #E4E4E7;font-size:12px;color:#52525B;">待译段数</th></tr></thead>'
+				. '<tbody>' . $rowsA . '</tbody></table>';
+		}
+
+		if ( '' !== $rowsB ) {
+			$html .= '<h3 style="margin:14px 0 8px;font-size:14px;color:#09090B;">B 类 · 疑似未标注 data-* 文案提示（只读提示）</h3>'
+				. '<table style="width:100%;border-collapse:collapse;border:1px solid #E4E4E7;margin-bottom:14px;">'
+				. '<thead><tr style="background:#FAFAFA;"><th style="text-align:left;padding:8px 10px;border-bottom:1px solid #E4E4E7;font-size:12px;color:#52525B;">页面</th><th style="text-align:left;padding:8px 10px;border-bottom:1px solid #E4E4E7;font-size:12px;color:#52525B;">属性名</th><th style="text-align:left;padding:8px 10px;border-bottom:1px solid #E4E4E7;font-size:12px;color:#52525B;">内容摘录</th></tr></thead>'
+				. '<tbody>' . $rowsB . '</tbody></table>';
+		}
+
+		$html .= '<div style="margin-top:16px;padding:14px;background:#FAFAFA;border:1px solid #E4E4E7;border-radius:8px;">'
+			. '<div style="font-size:12px;font-weight:700;color:#09090B;margin-bottom:6px;">一键复制给 AI 工具接管补翻</div>'
+			. '<div style="font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;line-height:1.6;color:#18181B;word-break:break-all;">' . esc_html( $aiPrompt ) . '</div>'
+			. '</div>'
+			. '<p style="margin:18px 0 0;"><a href="' . esc_url( $adminUrl ) . '" style="display:inline-block;padding:10px 16px;background:#09090B;color:#FFFFFF;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;">打开 EvolutionTranslate 查看明细</a></p>'
+			. '<p style="margin:14px 0 0;font-size:11.5px;color:#71717A;">安全提示：邮件正文永不包含明文 API Key；同一版本升级体检最多发送 1 封邮件。</p>'
+			. '</div></body></html>';
+
+		$sent = self::deliverMail( $recipients, $subject, $html );
+		return array(
+			'ok'         => $sent,
+			'sent'       => $sent,
+			'recipients' => $recipients,
+			'subject'    => $subject,
+			'html'       => $html,
+		);
+	}
+
+	/**
 	 * Low-level mail delivery wrapper (testable via `wp_mail`).
 	 *
 	 * @param array<int,string> $recipients Recipient email addresses.

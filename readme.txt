@@ -4,7 +4,7 @@ Tags: translation, multilingual, seo, hreflang, ai-localization
 Requires at least: 5.8
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 1.3.0
+Stable tag: 1.4.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -15,6 +15,13 @@ AI-native whole-page semantic localization engine with O(1) compiled PHP snapsho
 EvolutionTranslate replaces bloated legacy translation plugins with an O(1) zero-SQL compiled snapshot architecture, whole-sentence inline-tag reordering, a 95% Readiness Indexation Gate, Contact Form 7 inquiry language attribution, and native EvolutionCache synergy.
 
 == Changelog ==
+
+= 1.4.0 =
+* Added safe `data-evot-*` attribute extraction/translation, opt-in generic business attrs in Tab 4 (hard-blocking `data-id`/`data-slug`/`data-sku`/`data-json`), `data-evot-url`/`data-evot-href` language prefixing, and `<template data-evot-translate="1">` server-side translation.
+* Added 0-SQL JS Dictionary Bridge (`evot_register_js_strings()`, `evot_t()`, `evot_js_strings`, `ctx='js_ui'`, XSS-safe `window.EVOT_DICT` + `window.EVOT_T(str, vars)`).
+* Added `<5ms` theme PHP template fingerprint watcher (`reason='theme_changed'`) to auto-detect new theme buttons/headings.
+* Added `UpgradeAuditor`: non-blocking post-upgrade chunked site-wide missing-translation audit (`<=8` URLs / `<=8s` per tick, 60s lock), separating Class-A auto-enqueued gaps from Class-B read-only `data-*` hints, with 4-channel alerts (WP Admin notice, version-deduplicated email, REST telemetry, Mode B closure).
+* Added `POST /snapshots/rebuild`, `POST /audit/run`, `GET /audit/status`, and WP-CLI `wp evot audit` & `wp evot rebuild-snapshots`.
 
 = 1.3.0 =
 * Security hardening (red-team audit): replaced `innerHTML` with pure DOM API + `JSON_HEX_*` encoding in browser language hint bar to eliminate reflective DOM XSS.

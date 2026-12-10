@@ -639,6 +639,62 @@ final class BundleStore {
 	}
 
 	/**
+	 * Rebuild all compiled O(1) PHP dictionary & media snapshots (for a single language or all target langs),
+	 * invalidate OPcache, and purge EvolutionCache / page caches (v1.4.0).
+	 *
+	 * @param string $lang Optional single language code (empty = all configured target languages).
+	 * @return array<string,mixed>
+	 */
+	public static function rebuildSnapshots( string $lang = '' ): array {
+		global $wpdb;
+		$lang = sanitize_key( $lang );
+		if ( '' !== $lang ) {
+			if ( null === Languages::get( $lang ) ) {
+				return array( 'ok' => false, 'error' => 'Invalid target language.' );
+			}
+			$langs = array( $lang );
+		} else {
+			$langs = Options::targetLangs();
+		}
+
+		$flushed    = 0;
+		$recompiled = 0;
+		$segTbl     = is_object( $wpdb ) ? $wpdb->prefix . 'evot_segments' : '';
+
+		foreach ( $langs as $lc ) {
+			$flushed += self::flushCompiledSnapshots( $lc, false );
+			self::compileSnapshot( $lc, 0 );
+			self::compileMediaSnapshot( $lc, 0 );
+			++$recompiled;
+
+			if ( is_object( $wpdb ) && '' !== $segTbl ) {
+				$pids = $wpdb->get_col(
+					$wpdb->prepare(
+						"SELECT DISTINCT post_id FROM {$segTbl} WHERE lang = %s AND post_id > 0 AND status >= 1",
+						$lc
+					)
+				);
+				foreach ( (array) $pids as $pid ) {
+					$pid = (int) $pid;
+					if ( $pid > 0 ) {
+						self::compileSnapshot( $lc, $pid );
+						++$recompiled;
+					}
+				}
+			}
+		}
+
+		CacheBridge::purgeAll();
+
+		return array(
+			'ok'         => true,
+			'langs'      => $langs,
+			'flushed'    => $flushed,
+			'recompiled' => $recompiled,
+		);
+	}
+
+	/**
 	 * Dashboard telemetry summary across all target languages (including 95% gate indexable page counts & DB footprint).
 	 *
 	 * @return array<string,mixed>

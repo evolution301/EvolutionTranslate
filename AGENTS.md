@@ -27,11 +27,20 @@ Authenticate every request with header `X-EvolutionTranslate-Key: <48-char key f
    `GET /wp-json/evolutiontranslate/v1/batches?lang=es&limit=5&only_dirty=1`
 5. **Translate via Dual-Track Rules**:
    - **Track A (`ctx` = `title` | `meta_desc` | `jsonld`)**: Perform native buyer keyword **Transcreation** (`title <= 65` chars, `meta_desc <= 158` chars).
-   - **Track B (`ctx` = `block` | `body` | `alt` | `attr`)**: Translate with full page awareness. Preserve `<b1>...</b1>`, `<a1>...</a1>`, `<em1>...</em1>`, `<span1>...</span1>` pairs intact while reordering phrases naturally for target grammar. Keep all SKUs, certifications, and phone numbers verbatim.
+   - **Track B (`ctx` = `block` | `body` | `alt` | `attr` | `js_ui`)**: Translate with full page awareness. Preserve `<b1>...</b1>`, `<a1>...</a1>`, `<em1>...</em1>`, `<span1>...</span1>` pairs intact while reordering phrases naturally for target grammar, and keep `{count}`-style JS placeholders inside `js_ui` strings intact. Keep all SKUs, certifications, and phone numbers verbatim.
 6. **Push & Lock (`status = 2`)**:
    `POST /wp-json/evolutiontranslate/v1/push`
    `{"lang": "es", "post_id": 12, "status": 2, "segments": [{"seg_hash": "...", "ctx": "...", "source": "...", "translated": "..."}]}`
    - Automatically recalculates page coverage (`>= 95%` unlocks `index, follow`, `hreflang`, and XML Sitemap!), compiles `O(1)` OPcache PHP snapshots, purges `EvolutionCache`, and returns exact `purged_urls` for optional edge/Cloudflare invalidation.
-7. **Zero-API-Key Incremental Auto-Check (Recurring Scheduled Task)**:
-   `GET /wp-json/evolutiontranslate/v1/queue/pending`
-   - Millisecond-fast queue heartbeat (zero DOM scan). If `pending_posts === 0`, exit silently with zero wasted LLM work; otherwise pull only those changed `post_id` bundles, push `status=2`, and drain the queue (which also silences the fallback email digest automatically).
+7. **Zero-API-Key Incremental Auto-Check, Theme Watcher & Post-Upgrade Audit (`v1.4.0+`)**:
+   - `GET /wp-json/evolutiontranslate/v1/queue/pending` — millisecond-fast heartbeat (zero DOM scan, also runs `<5ms` throttled theme PHP template fingerprint check for `reason='theme_changed'` and exposes `upgrade_audit` summary). If `pending_posts === 0`, exit silently with zero wasted LLM work; otherwise pull only those changed `post_id` bundles, push `status=2`, and drain the queue (which also silences the fallback email digest & closes the upgrade audit notice automatically).
+   - `POST /wp-json/evolutiontranslate/v1/audit/run` & `GET /wp-json/evolutiontranslate/v1/audit/status` — trigger or inspect chunked site-wide missing-translation audits (Class A auto-enqueued + Class B read-only `data-*` prose hints).
+   - `POST /wp-json/evolutiontranslate/v1/snapshots/rebuild` — rebuild all (or per-`lang`) `O(1)` compiled PHP snapshots, invalidate OPcache, and purge `EvolutionCache`.
+
+---
+
+## 3. Theme & Plugin Developer Hooks (`v1.4.0+`)
+
+- **Safe `data-*` & Link Rewriting**: Prefer `data-evot-text` / `data-evot-title` / `data-evot-desc` / `data-evot-label` / `data-evot-caption` (translated by default) and `data-evot-url` / `data-evot-href` (auto-prefixed with `/<lang>/`, bypass with `data-evot-no-rewrite="1"`). Extend via filters `evot_translatable_attrs` and `evot_url_attrs`.
+- **Server-Side Modal/Drawer Templates**: Add `data-evot-translate="1"` to `<template>` elements so their inner HTML is semantically translated server-side before JS `cloneNode()`.
+- **0-SQL Dynamic JS Dictionary**: Register strings with `evot_register_js_strings( 'group', array( 'Selected {count} items' ) )` (or filter `evot_js_strings`), translate via `GET /batches` + `POST /push` (`ctx='js_ui'`), and read client-side via `window.EVOT_T( 'Selected {count} items', { count: 3 } )` or PHP-side via `evot_t( '...' )`.

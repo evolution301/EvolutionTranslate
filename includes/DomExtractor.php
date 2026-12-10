@@ -54,9 +54,237 @@ final class DomExtractor {
 	);
 
 	/**
+	 * Always-safe explicit EvolutionTranslate attributes extracted & translated by default (v1.4.0).
+	 *
+	 * @var array<int,string>
+	 */
+	private static $explicitDataAttrs = array(
+		'data-evot-text',
+		'data-evot-title',
+		'data-evot-desc',
+		'data-evot-label',
+		'data-evot-caption',
+	);
+
+	/**
+	 * Technical / business attributes that must NEVER be translated even if passed via filter (v1.4.0).
+	 *
+	 * @var array<string,bool>
+	 */
+	private static $forbiddenTextAttrs = array(
+		'id' => true, 'class' => true, 'style' => true, 'href' => true, 'src' => true,
+		'srcset' => true, 'action' => true, 'name' => true, 'type' => true, 'role' => true,
+		'value' => true, 'target' => true, 'rel' => true, 'data-id' => true, 'data-slug' => true,
+		'data-sku' => true, 'data-json' => true, 'data-config' => true, 'data-options' => true,
+		'data-url' => true, 'data-href' => true, 'data-evot-url' => true, 'data-evot-href' => true,
+		'data-evot-translate' => true, 'data-no-translate' => true, 'data-evot-no-rewrite' => true,
+	);
+
+	/**
 	 * Block regex pattern for compound inline-tag sentence extraction & rendering.
 	 */
 	const COMPOUND_BLOCK_REGEX = '#<(p|li|td|th|dd|dt|figcaption|blockquote|h[1-6])\b([^>]*)>([\s\S]*?)</\1>#i';
+
+	/**
+	 * Resolve active translatable HTML attribute whitelist (`alt`, `placeholder`, `aria-label`, `data-evot-*`,
+	 * optional opted-in attributes, plus `evot_translatable_attrs` filter) while blocking dangerous technical attrs.
+	 *
+	 * @return array<int,string>
+	 */
+	public static function translatableAttrs(): array {
+		$attrs = array();
+		if ( Options::get( 'seo_translate_alt', 1 ) ) {
+			$attrs = array( 'alt', 'placeholder', 'aria-label' );
+		}
+		foreach ( self::$explicitDataAttrs as $da ) {
+			$attrs[] = $da;
+		}
+		$extra = (array) Options::get( 'extra_translatable_attrs', array() );
+		foreach ( $extra as $ea ) {
+			$attrs[] = (string) $ea;
+		}
+		if ( function_exists( 'apply_filters' ) ) {
+			$filtered = apply_filters( 'evot_translatable_attrs', $attrs );
+			if ( is_array( $filtered ) ) {
+				$attrs = $filtered;
+			}
+		}
+		$clean = array();
+		foreach ( $attrs as $a ) {
+			$k = strtolower( trim( (string) $a ) );
+			if ( '' !== $k && 1 === preg_match( '/^[a-z][a-z0-9\-_]{1,48}$/', $k ) && ! isset( self::$forbiddenTextAttrs[ $k ] ) && ! in_array( $k, $clean, true ) ) {
+				$clean[] = $k;
+			}
+		}
+		return $clean;
+	}
+
+	/**
+	 * Resolve HTML attributes whose internal URLs should receive the active language prefix (`data-evot-url`,
+	 * `data-evot-href`, plus `evot_url_attrs` filter).
+	 *
+	 * @return array<int,string>
+	 */
+	public static function urlAttrs(): array {
+		$attrs = array( 'data-evot-url', 'data-evot-href' );
+		if ( function_exists( 'apply_filters' ) ) {
+			$filtered = apply_filters( 'evot_url_attrs', $attrs );
+			if ( is_array( $filtered ) ) {
+				$attrs = $filtered;
+			}
+		}
+		$clean = array();
+		foreach ( $attrs as $a ) {
+			$k = strtolower( trim( (string) $a ) );
+			if ( '' !== $k && 1 === preg_match( '/^[a-z][a-z0-9\-_]{1,48}$/', $k ) && ! in_array( $k, array( 'href', 'action', 'src', 'srcset' ), true ) && ! in_array( $k, $clean, true ) ) {
+				$clean[] = $k;
+			}
+		}
+		return $clean;
+	}
+
+	/**
+	 * Build regex matching whitelisted translatable attributes inside an HTML opening-tag attribute string.
+	 *
+	 * @param array<int,string> $attrs Attribute names.
+	 */
+	private static function buildAttrRegex( array $attrs ): string {
+		if ( empty( $attrs ) ) {
+			return '';
+		}
+		$quoted = array_map(
+			static function ( string $a ): string {
+				return preg_quote( $a, '#' );
+			},
+			$attrs
+		);
+		return '#(?<![a-z0-9\-_])(' . implode( '|', $quoted ) . ')\s*=\s*(["\'])(.*?)\2#is';
+	}
+
+	/**
+	 * Whether a `<template>` opening tag explicitly opts into server-side semantic translation (`data-evot-translate="1"` or boolean `data-evot-translate`).
+	 */
+	private static function hasTranslateTemplateAttr( string $attrs ): bool {
+		if ( false === stripos( $attrs, 'data-evot-translate' ) ) {
+			return false;
+		}
+		if ( preg_match( '#(?<![a-z0-9\-_])data-evot-translate\s*=\s*(["\'])(.*?)\1#i', $attrs, $m ) ) {
+			$val = strtolower( trim( $m[2] ) );
+			return ! in_array( $val, array( '0', 'false', 'no', 'off' ), true );
+		}
+		return 1 === preg_match( '#(?<![a-z0-9\-_])data-evot-translate(?:\s|$|>)#i', $attrs );
+	}
+
+	/**
+	 * Apply whitelisted text-attribute translation & internal URL-attribute prefixing to an opening-tag attribute string.
+	 *
+	 * @param string               $attrs     Raw HTML tag attribute string.
+	 * @param string               $attrRegex Compiled regex from `buildAttrRegex()`.
+	 * @param array<int,string>    $urlAttrs  Active URL attribute names.
+	 * @param array<string,string> $map       Translation lookup map.
+	 * @param callable             $lookup    Lookup closure.
+	 * @param string               $lang      Target language code.
+	 * @param string               $homeHost  Site home host.
+	 * @param bool                 $skipText  Whether to skip translating text attrs (e.g. `data-no-translate`).
+	 */
+	private static function translateTagAttrs( string $attrs, string $attrRegex, array $urlAttrs, array $map, callable $lookup, string $lang, string $homeHost, bool $skipText = false ): string {
+		if ( '' === $attrs || false === strpos( $attrs, '=' ) ) {
+			return $attrs;
+		}
+		if ( ! empty( $urlAttrs ) && false === stripos( $attrs, 'data-evot-no-rewrite' ) ) {
+			foreach ( $urlAttrs as $uAttr ) {
+				if ( false !== stripos( $attrs, $uAttr ) ) {
+					$attrs = self::rewriteLinkAttr( $attrs, $uAttr, $lang, $homeHost );
+				}
+			}
+		}
+		if ( ! $skipText && '' !== $attrRegex && ! empty( $map ) ) {
+			$attrs = (string) preg_replace_callback(
+				$attrRegex,
+				static function ( array $am ) use ( $lookup ): string {
+					$tr = $lookup( $am[3] );
+					if ( null === $tr ) {
+						return $am[0];
+					}
+					return $am[1] . '=' . $am[2] . esc_attr( $tr ) . $am[2];
+				},
+				$attrs
+			);
+		}
+		return $attrs;
+	}
+
+	/**
+	 * Read-only heuristic scanner for UpgradeAuditor Class-B hints: detects non-whitelisted `data-*` attributes
+	 * carrying apparent natural-language English prose (>= 3 words, non-URL, non-JSON, non-code) without modifying DOM.
+	 *
+	 * @param string $html Rendered source HTML.
+	 * @param int    $max  Maximum distinct findings to return per page.
+	 * @return array<int,array{attr:string,sample:string}>
+	 */
+	public static function detectSuspiciousDataAttrs( string $html, int $max = 15 ): array {
+		if ( '' === trim( $html ) ) {
+			return array();
+		}
+		$bodyHtml = $html;
+		if ( preg_match( '#<body\b[^>]*>([\s\S]*)</body>#i', $html, $bm ) ) {
+			$bodyHtml = $bm[1];
+		}
+		$bodyHtml = (string) preg_replace( '#<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?</\1\s*>#i', '', $bodyHtml );
+
+		$handled = array_flip( array_merge( self::translatableAttrs(), self::urlAttrs() ) );
+		$ignore  = array(
+			'data-id' => true, 'data-slug' => true, 'data-sku' => true, 'data-json' => true,
+			'data-config' => true, 'data-options' => true, 'data-settings' => true, 'data-src' => true,
+			'data-srcset' => true, 'data-bg' => true, 'data-lazy-src' => true, 'data-sizes' => true,
+			'data-class' => true, 'data-style' => true, 'data-target' => true, 'data-toggle' => true,
+			'data-action' => true, 'data-nonce' => true, 'data-url' => true, 'data-href' => true,
+			'data-no-translate' => true, 'data-evot-translate' => true, 'data-evot-no-rewrite' => true,
+			'data-ec-keep' => true, 'data-ec-live' => true, 'data-elementor-settings' => true,
+			'data-widget_type' => true, 'data-element_type' => true,
+		);
+
+		$found = array();
+		$seen  = array();
+		if ( preg_match_all( '#(?<![a-z0-9\-_])(data-[a-z0-9\-_]{2,40})\s*=\s*(["\'])([^"\']{12,500})\2#i', $bodyHtml, $matches, PREG_SET_ORDER ) ) {
+			foreach ( $matches as $m ) {
+				$attr = strtolower( $m[1] );
+				if ( isset( $handled[ $attr ] ) || isset( $ignore[ $attr ] ) || 0 === strpos( $attr, 'data-evot-' ) ) {
+					continue;
+				}
+				$val = trim( html_entity_decode( $m[3], ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+				if ( '' === $val || in_array( $val[0], array( '{', '[', '<', '#', '/' ), true ) ) {
+					continue;
+				}
+				if ( preg_match( '#^(https?://|mailto:|tel:|data:|javascript:)#i', $val ) ) {
+					continue;
+				}
+				if ( false !== strpos( $val, '::' ) || false !== strpos( $val, '=>' ) || 1 === preg_match( '/[{}();=]{2,}/', $val ) ) {
+					continue;
+				}
+				$words = array();
+				if ( preg_match_all( '/\b[A-Za-z]{2,}\b/', $val, $wm ) ) {
+					$words = $wm[0];
+				}
+				if ( count( $words ) < 3 || false === strpos( $val, ' ' ) ) {
+					continue;
+				}
+				$sig = $attr . '|' . sha1( $val );
+				if ( isset( $seen[ $sig ] ) ) {
+					continue;
+				}
+				$seen[ $sig ] = true;
+				$found[]      = array(
+					'attr'   => $attr,
+					'sample' => mb_substr( $val, 0, 120, 'UTF-8' ),
+				);
+				if ( count( $found ) >= $max ) {
+					break;
+				}
+			}
+		}
+		return $found;
+	}
 
 	/**
 	 * Extract a complete Page Semantic Bundle from a live post/page (or raw HTML),
@@ -90,6 +318,25 @@ final class DomExtractor {
 		}
 
 		$segments    = self::scanHtmlSegments( $html );
+		// v1.4.0: Merge registered 0-SQL JS dictionary strings (`ctx = 'js_ui'`) into front-page / global bundles.
+		$frontId = (int) get_option( 'page_on_front' );
+		if ( ( 0 === $post_id || ( $frontId > 0 && $post_id === $frontId ) ) && class_exists( __NAMESPACE__ . '\\FormBridge' ) ) {
+			foreach ( FormBridge::allRegisteredStrings() as $jsStr ) {
+				$norm = BundleStore::normalize( $jsStr );
+				if ( '' === $norm || Glossary::isNonTranslatableToken( $norm ) ) {
+					continue;
+				}
+				$jh = sha1( $norm );
+				if ( ! isset( $segments[ $jh ] ) ) {
+					$segments[ $jh ] = array(
+						'seg_hash'    => $jh,
+						'ctx'         => 'js_ui',
+						'source'      => $norm,
+						'leaf_hashes' => array(),
+					);
+				}
+			}
+		}
 		$mediaAssets = self::scanHtmlMedia( $html );
 		$gate        = (int) Options::get( 'indexation_gate_pct', 95 );
 
@@ -574,7 +821,11 @@ final class DomExtractor {
 		array $tagMap,
 		string $lang,
 		string $homeHost,
-		bool $isRtl = false
+		bool $isRtl = false,
+		string $attrRegex = '',
+		array $urlAttrs = array(),
+		array $map = array(),
+		?callable $lookup = null
 	): string {
 		$parts     = preg_split( '/(<\/?(?:b|em|a|span|u|mark|small|sup|sub|abbr)\d+>)/i', $translated, -1, PREG_SPLIT_DELIM_CAPTURE );
 		$openStack = array();
@@ -593,6 +844,9 @@ final class DomExtractor {
 						$openTag = $tagMap[ $id ]['open'];
 						if ( 'a' === $tagMap[ $id ]['tag'] && false === stripos( $openTag, 'data-evot-no-rewrite' ) ) {
 							$openTag = self::rewriteLinkAttr( $openTag, 'href', $lang, $homeHost );
+						}
+						if ( null !== $lookup && preg_match( '#^(<\s*[a-zA-Z0-9:-]+)(.*?)(/?>)$#s', $openTag, $iom ) ) {
+							$openTag = $iom[1] . self::translateTagAttrs( $iom[2], $attrRegex, $urlAttrs, $map, $lookup, $lang, $homeHost, false ) . $iom[3];
 						}
 						$html             .= $openTag;
 						$openStack[]       = $id;
@@ -697,24 +951,31 @@ final class DomExtractor {
 			}
 		}
 
-		// 4) Body scan: First mask raw-text `<script>` / `<style>` blocks atomically so inline `<` (e.g. `for(i=0;i<n;i++)`)
-		//    or HTML strings inside JS can never confuse `COMPOUND_BLOCK_REGEX` or the lexical tag splitter.
+		// 4) Body scan: First mask raw-text `<script>`, `<style>`, and non-opted-in `<template>` blocks atomically
+		//    while explicitly allowing `<template data-evot-translate="1">` for server-side modal/drawer localization (v1.4.0).
 		$bodyHtml = $html;
 		if ( preg_match( '#<body\b[^>]*>([\s\S]*)</body>#i', $html, $bm ) ) {
 			$bodyHtml = $bm[1];
 		}
 		$bodyHtml = (string) preg_replace_callback(
-			'#<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?</\1\s*>#i',
+			'#<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?</\1\s*>|<template\b([^>]*)>[\s\S]*?</template\s*>#i',
 			static function ( array $m ): string {
-				return 0 === strpos( $m[0], '<!--' ) ? $m[0] : '';
+				if ( 0 === strpos( $m[0], '<!--' ) ) {
+					return $m[0];
+				}
+				if ( 0 === stripos( $m[0], '<template' ) && self::hasTranslateTemplateAttr( (string) ( $m[2] ?? '' ) ) ) {
+					return $m[0];
+				}
+				return '';
 			},
 			$bodyHtml
 		);
 
-		$translateAlt = (bool) Options::get( 'seo_translate_alt', 1 );
+		$transAttrs   = self::translatableAttrs();
+		$attrRegex    = self::buildAttrRegex( $transAttrs );
 		$bodyForLeaf  = (string) preg_replace_callback(
 			self::COMPOUND_BLOCK_REGEX,
-			static function ( array $m ) use ( $add, $translateAlt ): string {
+			static function ( array $m ) use ( $add, $attrRegex ): string {
 				$tagName = strtolower( $m[1] );
 				$bAttrs  = $m[2];
 				$inner   = $m[3];
@@ -727,10 +988,14 @@ final class DomExtractor {
 				}
 				$add( $enc['encoded'], 'block', $enc['leaf_hashes'], true );
 
-				// Still harvest any `aria-label` / `title` attributes on inner inline tags before masking block prose.
-				if ( $translateAlt && preg_match_all( '#\b(alt|placeholder|aria-label)\s*=\s*(["\'])(.*?)\2#is', $inner, $am, PREG_SET_ORDER ) ) {
-					foreach ( $am as $attrMatch ) {
-						$add( $attrMatch[3], 'alt' === strtolower( $attrMatch[1] ) ? 'alt' : 'attr' );
+				// Harvest whitelisted translatable attributes on the outer block tag AND inner inline tags before masking.
+				if ( '' !== $attrRegex ) {
+					foreach ( array( $bAttrs, $inner ) as $attrBlob ) {
+						if ( false !== strpos( $attrBlob, '=' ) && preg_match_all( $attrRegex, $attrBlob, $am, PREG_SET_ORDER ) ) {
+							foreach ( $am as $attrMatch ) {
+								$add( $attrMatch[3], 'alt' === strtolower( $attrMatch[1] ) ? 'alt' : 'attr' );
+							}
+						}
 					}
 				}
 				return '<' . $tagName . $bAttrs . ' data-no-translate="1"></' . $tagName . '>';
@@ -738,9 +1003,9 @@ final class DomExtractor {
 			$bodyHtml
 		);
 
-		// 5) Lexical scan for remaining leaf text nodes & attributes (`alt`, `placeholder`, `aria-label`, submit button `value`).
+		// 5) Lexical scan for remaining leaf text nodes & whitelisted attributes (`alt`, `placeholder`, `aria-label`, `data-evot-*`, opt-in attrs, submit `value`).
 		$tokens       = preg_split( '/(<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|<!--[\s\S]*?-->|<[^>]+>)/is', $bodyForLeaf, -1, PREG_SPLIT_DELIM_CAPTURE );
-		$skipDepth    = 0;
+		$skipStack    = array();
 		$noTransStack = array();
 
 		foreach ( (array) $tokens as $tok ) {
@@ -756,8 +1021,8 @@ final class DomExtractor {
 				}
 				if ( preg_match( '#^</\s*([a-zA-Z0-9:-]+)#', $tok, $cm ) ) {
 					$tName = strtolower( $cm[1] );
-					if ( isset( self::$skipTags[ $tName ] ) && $skipDepth > 0 ) {
-						--$skipDepth;
+					if ( ! empty( $skipStack ) && end( $skipStack ) === $tName ) {
+						array_pop( $skipStack );
 					}
 					if ( ! empty( $noTransStack ) && end( $noTransStack ) === $tName ) {
 						array_pop( $noTransStack );
@@ -769,25 +1034,26 @@ final class DomExtractor {
 					$attrs       = $om[2];
 					$selfClosing = ( '/' === $om[3] ) || isset( self::$voidTags[ $tName ] );
 
-					if ( $skipDepth > 0 ) {
+					if ( ! empty( $skipStack ) ) {
 						if ( ! $selfClosing && isset( self::$skipTags[ $tName ] ) ) {
-							++$skipDepth;
+							$skipStack[] = $tName;
 						}
 						continue;
 					}
 
-					$isNoTrans = self::hasNoTranslateAttr( $attrs );
+					$isNoTrans  = self::hasNoTranslateAttr( $attrs );
+					$shouldSkip = isset( self::$skipTags[ $tName ] ) && ! ( 'template' === $tName && self::hasTranslateTemplateAttr( $attrs ) );
 					if ( ! $selfClosing ) {
-						if ( isset( self::$skipTags[ $tName ] ) ) {
-							// Keep `<textarea>` inner value untouched, while still extracting its opening-tag `placeholder` / `aria-label`.
-							if ( 'textarea' === $tName && $translateAlt && ! $isNoTrans && empty( $noTransStack )
-								&& preg_match_all( '#\b(placeholder|aria-label)\s*=\s*(["\'])(.*?)\2#is', $attrs, $am, PREG_SET_ORDER )
+						if ( $shouldSkip ) {
+							// Keep `<textarea>` inner value untouched, while still extracting its opening-tag whitelisted attrs.
+							if ( 'textarea' === $tName && '' !== $attrRegex && ! $isNoTrans && empty( $noTransStack )
+								&& false !== strpos( $attrs, '=' ) && preg_match_all( $attrRegex, $attrs, $am, PREG_SET_ORDER )
 							) {
 								foreach ( $am as $attrMatch ) {
-									$add( $attrMatch[3], 'attr' );
+									$add( $attrMatch[3], 'alt' === strtolower( $attrMatch[1] ) ? 'alt' : 'attr' );
 								}
 							}
-							++$skipDepth;
+							$skipStack[] = $tName;
 							continue;
 						}
 						if ( $isNoTrans || ! empty( $noTransStack ) ) {
@@ -798,7 +1064,7 @@ final class DomExtractor {
 						continue;
 					}
 
-					if ( $translateAlt && preg_match_all( '#\b(alt|placeholder|aria-label)\s*=\s*(["\'])(.*?)\2#is', $attrs, $am, PREG_SET_ORDER ) ) {
+					if ( '' !== $attrRegex && false !== strpos( $attrs, '=' ) && preg_match_all( $attrRegex, $attrs, $am, PREG_SET_ORDER ) ) {
 						foreach ( $am as $attrMatch ) {
 							$add( $attrMatch[3], 'alt' === strtolower( $attrMatch[1] ) ? 'alt' : 'attr' );
 						}
@@ -812,7 +1078,7 @@ final class DomExtractor {
 				continue;
 			}
 
-			if ( $skipDepth > 0 || ! empty( $noTransStack ) ) {
+			if ( ! empty( $skipStack ) || ! empty( $noTransStack ) ) {
 				continue;
 			}
 			$add( $tok, 'body' );
@@ -918,14 +1184,17 @@ final class DomExtractor {
 			$bodyPart = substr( $html, $bodyPos );
 		}
 
-		// Protect raw-text `<script>` / `<style>` elements atomically before compound-block & lexical passes so inline `<`
-		// (e.g. `for(var i=0;i<n;i++)`) or HTML snippets in JS strings can never corrupt `$skipDepth` or mutate JS/CSS.
+		// Protect raw-text `<script>`, `<style>`, and non-opted-in `<template>` elements atomically before compound-block & lexical passes,
+		// while leaving `<template data-evot-translate="1">` open for server-side semantic translation (v1.4.0).
 		$rawNonce        = substr( md5( uniqid( 'evot_raw_', true ) ), 0, 8 );
 		$rawPlaceholders = array();
 		$bodyPart        = (string) preg_replace_callback(
-			'#<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?</\1\s*>#i',
+			'#<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?</\1\s*>|<template\b([^>]*)>[\s\S]*?</template\s*>#i',
 			static function ( array $m ) use ( &$rawPlaceholders, $rawNonce ): string {
 				if ( 0 === strpos( $m[0], '<!--' ) ) {
+					return $m[0];
+				}
+				if ( 0 === stripos( $m[0], '<template' ) && self::hasTranslateTemplateAttr( (string) ( $m[2] ?? '' ) ) ) {
 					return $m[0];
 				}
 				$key                     = '<!--evot_raw_' . $rawNonce . '_' . count( $rawPlaceholders ) . '-->';
@@ -935,14 +1204,17 @@ final class DomExtractor {
 			$bodyPart
 		);
 
-		$home     = rtrim( (string) get_option( 'home' ), '/' );
-		$homeHost = strtolower( (string) parse_url( $home, PHP_URL_HOST ) );
+		$home       = rtrim( (string) get_option( 'home' ), '/' );
+		$homeHost   = strtolower( (string) parse_url( $home, PHP_URL_HOST ) );
+		$transAttrs = self::translatableAttrs();
+		$attrRegex  = self::buildAttrRegex( $transAttrs );
+		$urlAttrs   = self::urlAttrs();
 
 		// 4A) Q11 First-pass: Compound `<b1>` / `<a1>` block replacement (falls back cleanly to leaf walker if no block hash hit).
 		if ( ! empty( $map ) ) {
 			$bodyPart = (string) preg_replace_callback(
 				self::COMPOUND_BLOCK_REGEX,
-				static function ( array $m ) use ( $lookup, $lang, $homeHost, $isRtl ): string {
+				static function ( array $m ) use ( $lookup, $lang, $homeHost, $isRtl, $attrRegex, $urlAttrs, $map ): string {
 					$tagName = $m[1];
 					$bAttrs  = $m[2];
 					$inner   = $m[3];
@@ -958,19 +1230,19 @@ final class DomExtractor {
 						// Miss at block level -> leave untouched so legacy leaf-node translations & link rewriter still apply!
 						return $m[0];
 					}
-					$rebuilt = self::reconstructSafeInlineHtml( $tr, $enc['tag_map'], $lang, $homeHost, $isRtl );
+					$rebuilt = self::reconstructSafeInlineHtml( $tr, $enc['tag_map'], $lang, $homeHost, $isRtl, $attrRegex, $urlAttrs, $map, $lookup );
+					$bAttrs  = self::translateTagAttrs( $bAttrs, $attrRegex, $urlAttrs, $map, $lookup, $lang, $homeHost, false );
 					return '<' . $tagName . $bAttrs . '><!--evot_blk_on-->' . $rebuilt . '<!--evot_blk_off--></' . $tagName . '>';
 				},
 				$bodyPart
 			);
 		}
 
-		// 4B) Second-pass: Lexical walker for leaf text nodes, attributes, internal links & Q13 media/PDF overrides.
+		// 4B) Second-pass: Lexical walker for leaf text nodes, whitelisted attributes, internal links & Q13 media/PDF overrides.
 		$tokens       = preg_split( '/(<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|<!--[\s\S]*?-->|<[^>]+>)/is', $bodyPart, -1, PREG_SPLIT_DELIM_CAPTURE );
-		$skipDepth    = 0;
+		$skipStack    = array();
 		$inDoneBlock  = 0;
 		$noTransStack = array();
-		$translateAlt = (bool) Options::get( 'seo_translate_alt', 1 );
 		$outTokens    = array();
 
 		foreach ( (array) $tokens as $tok ) {
@@ -998,8 +1270,8 @@ final class DomExtractor {
 				}
 				if ( preg_match( '#^</\s*([a-zA-Z0-9:-]+)#', $tok, $cm ) ) {
 					$tName = strtolower( $cm[1] );
-					if ( isset( self::$skipTags[ $tName ] ) && $skipDepth > 0 ) {
-						--$skipDepth;
+					if ( ! empty( $skipStack ) && end( $skipStack ) === $tName ) {
+						array_pop( $skipStack );
 					}
 					if ( ! empty( $noTransStack ) && end( $noTransStack ) === $tName ) {
 						array_pop( $noTransStack );
@@ -1014,9 +1286,9 @@ final class DomExtractor {
 					$openEnd     = $om[4];
 					$selfClosing = ( '/>' === $openEnd ) || isset( self::$voidTags[ $tName ] );
 
-					if ( $skipDepth > 0 ) {
+					if ( ! empty( $skipStack ) ) {
 						if ( ! $selfClosing && isset( self::$skipTags[ $tName ] ) ) {
-							++$skipDepth;
+							$skipStack[] = $tName;
 						}
 						$outTokens[] = $tok;
 						continue;
@@ -1033,26 +1305,29 @@ final class DomExtractor {
 						}
 					}
 
-					// Rewrite internal `<a href="...">` & `<form action="...">` (skipping blocks already rewritten by `reconstructSafeInlineHtml`).
-					if ( 0 === $inDoneBlock && in_array( $tName, array( 'a', 'form' ), true ) && false === stripos( $attrs, 'data-evot-no-rewrite' ) ) {
-						$attrName = ( 'a' === $tName ) ? 'href' : 'action';
-						$attrs    = self::rewriteLinkAttr( $attrs, $attrName, $lang, $homeHost );
+					// Rewrite internal `<a href="...">`, `<form action="...">`, and whitelisted `data-evot-url` / `data-evot-href` attrs.
+					if ( 0 === $inDoneBlock && false === stripos( $attrs, 'data-evot-no-rewrite' ) ) {
+						if ( in_array( $tName, array( 'a', 'form' ), true ) ) {
+							$attrName = ( 'a' === $tName ) ? 'href' : 'action';
+							$attrs    = self::rewriteLinkAttr( $attrs, $attrName, $lang, $homeHost );
+						}
+						if ( ! empty( $urlAttrs ) && false !== strpos( $attrs, '=' ) ) {
+							foreach ( $urlAttrs as $uAttr ) {
+								if ( false !== stripos( $attrs, $uAttr ) ) {
+									$attrs = self::rewriteLinkAttr( $attrs, $uAttr, $lang, $homeHost );
+								}
+							}
+						}
 					}
 
+					$shouldSkip = isset( self::$skipTags[ $tName ] ) && ! ( 'template' === $tName && self::hasTranslateTemplateAttr( $attrs ) );
 					if ( ! $selfClosing ) {
-						if ( isset( self::$skipTags[ $tName ] ) ) {
-							// Translate opening-tag `placeholder` / `aria-label` on `<textarea>` while keeping inner value untouched.
-							if ( 'textarea' === $tName && $translateAlt && ! $isNoTrans && empty( $noTransStack ) && ! empty( $map ) && false !== stripos( $attrs, '=' ) ) {
-								$attrs = (string) preg_replace_callback(
-									'#(\b(?:placeholder|aria-label)\s*=\s*)(["\'])(.*?)\2#is',
-									static function ( array $am ) use ( $lookup ): string {
-										$tr = $lookup( $am[3] );
-										return null !== $tr ? $am[1] . $am[2] . esc_attr( $tr ) . $am[2] : $am[0];
-									},
-									$attrs
-								);
+						if ( $shouldSkip ) {
+							// Translate whitelisted opening-tag attrs on `<textarea>` while keeping inner value untouched.
+							if ( 'textarea' === $tName && ! $isNoTrans && empty( $noTransStack ) ) {
+								$attrs = self::translateTagAttrs( $attrs, $attrRegex, array(), $map, $lookup, $lang, $homeHost, false );
 							}
-							++$skipDepth;
+							$skipStack[] = $tName;
 							$outTokens[] = $openStart . $attrs . $openEnd;
 							continue;
 						}
@@ -1066,15 +1341,8 @@ final class DomExtractor {
 						continue;
 					}
 
-					if ( $translateAlt && ! empty( $map ) && false !== stripos( $attrs, '=' ) ) {
-						$attrs = (string) preg_replace_callback(
-							'#(\b(?:alt|placeholder|aria-label)\s*=\s*)(["\'])(.*?)\2#is',
-							static function ( array $am ) use ( $lookup ): string {
-								$tr = $lookup( $am[3] );
-								return null !== $tr ? $am[1] . $am[2] . esc_attr( $tr ) . $am[2] : $am[0];
-							},
-							$attrs
-						);
+					if ( 0 === $inDoneBlock ) {
+						$attrs = self::translateTagAttrs( $attrs, $attrRegex, array(), $map, $lookup, $lang, $homeHost, false );
 					}
 
 					if ( 'input' === $tName && ! empty( $map ) && preg_match( '#\btype\s*=\s*(["\'])(?:submit|button)\1#i', $attrs ) ) {
@@ -1096,7 +1364,7 @@ final class DomExtractor {
 			}
 
 			// Text node.
-			if ( $skipDepth > 0 || $inDoneBlock > 0 || ! empty( $noTransStack ) || '' === trim( $tok ) ) {
+			if ( ! empty( $skipStack ) || $inDoneBlock > 0 || ! empty( $noTransStack ) || '' === trim( $tok ) ) {
 				$outTokens[] = $tok;
 				continue;
 			}
@@ -1240,7 +1508,7 @@ final class DomExtractor {
 	 */
 	public static function rewriteLinkAttr( string $attrs, string $attrName, string $lang, string $homeHost ): string {
 		return (string) preg_replace_callback(
-			'#(\b' . preg_quote( $attrName, '#' ) . '\s*=\s*)(["\'])(.*?)\2#is',
+			'#((?<![a-z0-9\-_])' . preg_quote( $attrName, '#' ) . '\s*=\s*)(["\'])(.*?)\2#is',
 			static function ( array $m ) use ( $lang, $homeHost ): string {
 				$raw = trim( $m[3] );
 				if ( '' === $raw || '#' === $raw[0] || 0 === strpos( $raw, '?' ) ) {

@@ -3,7 +3,7 @@
  * Plugin Name:       EvolutionTranslate
  * Plugin URI:        https://github.com/evolution301/EvolutionTranslate
  * Description:       AI 原生整页语义多语言引擎（O(1) 编译态快照零慢查询 + <b1>/<a1> 块级语序重排 + 95% 完稿收录门禁 + SHA-1 静态页永久锁 + 日更文章异步队列 + 开放 AI 接管 REST API + EvolutionCache 联动）。
- * Version:           1.3.0
+ * Version:           1.4.0
  * Update URI:        https://github.com/evolution301/EvolutionTranslate
  * Requires at least: 5.8
  * Requires PHP:      7.4
@@ -17,7 +17,7 @@ namespace EvolutionTranslate {
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'EVOT_VERSION', '1.3.0' );
+define( 'EVOT_VERSION', '1.4.0' );
 define( 'EVOT_FILE', __FILE__ );
 define( 'EVOT_DIR', __DIR__ . '/' );
 define( 'EVOT_CACHE_DIR', WP_CONTENT_DIR . '/cache/evolution-translate/' );
@@ -36,6 +36,7 @@ require_once EVOT_DIR . 'includes/FrontendSwitcher.php';
 require_once EVOT_DIR . 'includes/LlmClient.php';
 require_once EVOT_DIR . 'includes/Notifier.php';
 require_once EVOT_DIR . 'includes/QueueWorker.php';
+require_once EVOT_DIR . 'includes/UpgradeAuditor.php';
 require_once EVOT_DIR . 'includes/MigratorTrp.php';
 require_once EVOT_DIR . 'includes/Rest.php';
 require_once EVOT_DIR . 'includes/Updater.php';
@@ -51,7 +52,8 @@ final class Plugin {
 	 * Boot runtime hooks.
 	 */
 	public static function boot(): void {
-		$needsUpgrade = ( get_option( 'evot_db_version' ) !== EVOT_VERSION );
+		$prevDbVer    = (string) get_option( 'evot_db_version', '' );
+		$needsUpgrade = ( $prevDbVer !== EVOT_VERSION );
 		if ( $needsUpgrade ) {
 			BundleStore::install();
 			BundleStore::ensureCacheDir();
@@ -65,6 +67,7 @@ final class Plugin {
 		FrontendSwitcher::boot();
 		Notifier::boot();
 		QueueWorker::boot();
+		UpgradeAuditor::boot();
 		Rest::boot();
 		Updater::boot();
 		Admin::bootToolbar();
@@ -72,6 +75,9 @@ final class Plugin {
 		if ( $needsUpgrade ) {
 			QueueWorker::scheduleCron();
 			Notifier::syncSchedule();
+			if ( '' !== $prevDbVer ) {
+				UpgradeAuditor::maybeScheduleOnUpgrade( $prevDbVer, EVOT_VERSION );
+			}
 			update_option( 'evot_db_version', EVOT_VERSION, true );
 		}
 
@@ -101,6 +107,7 @@ final class Plugin {
 	public static function deactivate(): void {
 		QueueWorker::unscheduleCron();
 		Notifier::unscheduleAll();
+		UpgradeAuditor::unschedule();
 		flush_rewrite_rules( false );
 	}
 }
@@ -131,6 +138,27 @@ namespace {
 		 */
 		function evolution_translate_switcher( array $args = array() ): void {
 			echo \EvolutionTranslate\FrontendSwitcher::render( $args ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+		}
+	}
+
+	if ( ! function_exists( 'evot_register_js_strings' ) ) {
+		/**
+		 * Register dynamic JS UI strings for 0-SQL `window.EVOT_DICT` / `window.EVOT_T()` localization (v1.4.0).
+		 *
+		 * @param string            $group   Logical UI group key (e.g. `'inquiry-drawer'`, `'modal'`).
+		 * @param array<int,string> $strings Source-language UI strings.
+		 */
+		function evot_register_js_strings( string $group, array $strings ): void {
+			\EvolutionTranslate\FormBridge::registerJsStrings( $group, $strings );
+		}
+	}
+
+	if ( ! function_exists( 'evot_t' ) ) {
+		/**
+		 * O(1) compiled-snapshot string translation helper for PHP templates & `wp_localize_script()` (v1.4.0).
+		 */
+		function evot_t( string $text, string $lang = '' ): string {
+			return \EvolutionTranslate\FormBridge::translateText( $text, $lang );
 		}
 	}
 }

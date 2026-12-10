@@ -148,7 +148,7 @@ final class Rest {
 	}
 
 	/**
-	 * Register all 19 REST endpoints.
+	 * Register all 22 REST endpoints.
 	 */
 	public static function registerRoutes(): void {
 		$auth = array( __CLASS__, 'checkAuth' );
@@ -322,6 +322,36 @@ final class Rest {
 
 		register_rest_route(
 			self::NS,
+			'/snapshots/rebuild',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'postRebuildSnapshots' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/audit/run',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'postAuditRun' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/audit/status',
+			array(
+				'methods'             => 'GET',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'getAuditStatus' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
 			'/import-trp',
 			array(
 				array(
@@ -374,6 +404,7 @@ final class Rest {
 				'evolution_cache' => CacheBridge::isEvolutionCacheActive(),
 				'notify_mode'     => (string) Options::get( 'notify_mode', 'daily' ),
 				'pending_posts'   => QueueWorker::countPendingPosts(),
+				'upgrade_audit'   => class_exists( __NAMESPACE__ . '\\UpgradeAuditor' ) ? UpgradeAuditor::getSummary() : array(),
 				'stats'           => BundleStore::stats(),
 			),
 			200
@@ -555,6 +586,78 @@ final class Rest {
 			Notifier::onQueueDrained();
 		}
 
+		// v1.4.0: If registered JS UI strings exist and weren't already covered via homepage bundle, append a virtual `post_id = 0` js_ui bundle.
+		$jsStrings = class_exists( __NAMESPACE__ . '\\FormBridge' ) ? FormBridge::allRegisteredStrings() : array();
+		if ( ! empty( $jsStrings ) && ( $postIdReq <= 0 || '1' === (string) $request->get_param( 'include_js' ) ) ) {
+			$alreadyHasJs = false;
+			foreach ( $bundles as $eb ) {
+				foreach ( (array) ( $eb['segments'] ?? array() ) as $eseg ) {
+					if ( 'js_ui' === ( $eseg['ctx'] ?? '' ) ) {
+						$alreadyHasJs = true;
+						break 2;
+					}
+				}
+			}
+			if ( ! $alreadyHasJs ) {
+				$jsSegs   = array();
+				$jsStatus = array();
+				foreach ( $jsStrings as $jsText ) {
+					$norm = BundleStore::normalize( $jsText );
+					if ( '' === $norm || Glossary::isNonTranslatableToken( $norm ) ) {
+						continue;
+					}
+					$jh       = sha1( $norm );
+					$jsSegs[] = array(
+						'seg_hash' => $jh,
+						'ctx'      => 'js_ui',
+						'track'    => 'semantic',
+						'source'   => $norm,
+					);
+				}
+				if ( ! empty( $jsSegs ) ) {
+					$hasDirtyJs = false;
+					foreach ( $targets as $lc ) {
+						$map   = BundleStore::loadRenderMap( $lc, 0 );
+						$dirty = array();
+						$done  = 0;
+						foreach ( $jsSegs as $jseg ) {
+							if ( isset( $map[ $jseg['seg_hash'] ] ) && '' !== trim( $map[ $jseg['seg_hash'] ] ) ) {
+								++$done;
+							} else {
+								$dirty[] = $jseg['seg_hash'];
+							}
+						}
+						if ( ! empty( $dirty ) ) {
+							$hasDirtyJs = true;
+						}
+						$tot            = count( $jsSegs );
+						$jsStatus[ $lc ] = array(
+							'total'        => $tot,
+							'translated'   => $done,
+							'dirty_count'  => count( $dirty ),
+							'coverage_pct' => $tot > 0 ? round( ( $done / $tot ) * 100, 1 ) : 100.0,
+							'indexable'    => true,
+							'dirty_hashes' => $dirty,
+						);
+					}
+					if ( ! $onlyDirty || $hasDirtyJs ) {
+						$bundles[] = array(
+							'post_id'             => 0,
+							'source_url'          => home_url( '/' ),
+							'source_lang'         => Router::sourceLang(),
+							'indexation_gate_pct' => (int) Options::get( 'indexation_gate_pct', 95 ),
+							'brand_context'       => (string) Options::get( 'brand_context', '' ),
+							'protected'           => Glossary::protectedTerms(),
+							'segment_count'       => count( $jsSegs ),
+							'segments'            => $jsSegs,
+							'media_assets'        => array(),
+							'lang_status'         => $jsStatus,
+						);
+					}
+				}
+			}
+		}
+
 		$rules = array();
 		foreach ( $targets as $lc ) {
 			$rules[ $lc ] = Glossary::buildPromptRules( $lc );
@@ -714,9 +817,14 @@ final class Rest {
 			);
 		}
 
-		// If the queue is now fully cleared, reset pending email debounce state cleanly.
-		if ( QueueWorker::countPendingPosts( true ) === 0 && class_exists( __NAMESPACE__ . '\\Notifier' ) ) {
-			Notifier::onQueueDrained();
+		// If the queue is now fully cleared, reset pending email debounce state and close open audit notice cleanly.
+		if ( QueueWorker::countPendingPosts( true ) === 0 ) {
+			if ( class_exists( __NAMESPACE__ . '\\Notifier' ) ) {
+				Notifier::onQueueDrained();
+			}
+			if ( class_exists( __NAMESPACE__ . '\\UpgradeAuditor' ) ) {
+				UpgradeAuditor::markAutoRepairedIfClean();
+			}
 		}
 
 		return new \WP_REST_Response(
@@ -788,8 +896,10 @@ final class Rest {
 	 * Returns grouped pending posts + missing languages without scanning full-site DOM.
 	 */
 	public static function getQueuePending( \WP_REST_Request $request ): \WP_REST_Response {
-		$limit   = max( 1, min( 500, (int) ( $request->get_param( 'limit' ) ?: 100 ) ) );
-		$summary = QueueWorker::getPendingSummary( $limit );
+		// Lightweight (<5ms, 15-min throttled) theme PHP template fingerprint check so Mode A patrols catch new theme buttons/H1s.
+		$themeCheck = QueueWorker::checkThemeFingerprint( false );
+		$limit      = max( 1, min( 500, (int) ( $request->get_param( 'limit' ) ?: 100 ) ) );
+		$summary    = QueueWorker::getPendingSummary( $limit );
 		return new \WP_REST_Response(
 			array(
 				'ok'               => true,
@@ -800,6 +910,8 @@ final class Rest {
 				'pending_jobs'     => (int) $summary['pending_jobs'],
 				'exhausted_failed' => (int) ( $summary['exhausted_failed'] ?? 0 ),
 				'digest_hash'      => (string) $summary['digest_hash'],
+				'theme_changed'    => ! empty( $themeCheck['changed'] ),
+				'upgrade_audit'    => class_exists( __NAMESPACE__ . '\\UpgradeAuditor' ) ? UpgradeAuditor::getSummary() : array(),
 				'items'            => $summary['items'],
 			),
 			200
@@ -1050,6 +1162,46 @@ final class Rest {
 				'flushed' => $flushed,
 				'scanned' => $scanned,
 				'langs'   => $targets,
+			),
+			200
+		);
+	}
+
+	/**
+	 * 13b) POST `/snapshots/rebuild`: Rebuild O(1) PHP snapshots (optional `lang`), invalidate OPcache & purge EvolutionCache (v1.4.0).
+	 */
+	public static function postRebuildSnapshots( \WP_REST_Request $request ): \WP_REST_Response {
+		$data = (array) $request->get_json_params();
+		$lang = isset( $data['lang'] ) ? sanitize_key( (string) $data['lang'] ) : sanitize_key( (string) $request->get_param( 'lang' ) );
+		$res  = BundleStore::rebuildSnapshots( $lang );
+		return new \WP_REST_Response( $res, ! empty( $res['ok'] ) ? 200 : 400 );
+	}
+
+	/**
+	 * 13c) POST `/audit/run`: Trigger manual site-wide missing-translation audit (chunked async by default, optional `full_site` / `sync` / `notify`) (v1.4.0).
+	 */
+	public static function postAuditRun( \WP_REST_Request $request ): \WP_REST_Response {
+		$data     = (array) $request->get_json_params();
+		$fullSite = ! empty( $data['full_site'] );
+		$sync     = ! empty( $data['sync'] );
+		$notify   = ! empty( $data['notify'] );
+		if ( ! empty( $data['dismiss'] ) ) {
+			UpgradeAuditor::dismissNotice();
+			return new \WP_REST_Response( array( 'ok' => true, 'dismissed' => true ), 200 );
+		}
+		$res = UpgradeAuditor::startManualAudit( $fullSite, $sync, $notify );
+		return new \WP_REST_Response( $res, ! empty( $res['ok'] ) ? 200 : 400 );
+	}
+
+	/**
+	 * 13d) GET `/audit/status`: Inspect current or latest post-upgrade / manual audit state & findings (v1.4.0).
+	 */
+	public static function getAuditStatus(): \WP_REST_Response {
+		return new \WP_REST_Response(
+			array(
+				'ok'      => true,
+				'summary' => UpgradeAuditor::getSummary(),
+				'state'   => UpgradeAuditor::getState(),
 			),
 			200
 		);

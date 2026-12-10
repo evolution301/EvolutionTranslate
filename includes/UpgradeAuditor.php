@@ -1,0 +1,509 @@
+<?php
+/**
+ * Post-upgrade asynchronous chunked site-wide missing-translation auditor & immediate notifier (v1.4.0).
+ *
+ * Architecture guarantees:
+ *  - Zero-blocking upgrade hook: `maybeScheduleOnUpgrade()` only writes cursor state and schedules a
+ *    +10s single WP-Cron event (`evot_upgrade_audit_tick`); never runs slow scans inside `plugins_loaded`.
+ *  - Only triggers automatically on real version upgrades of existing configured sites (fresh installs skipped).
+ *  - Bounded batching: <= 8 URLs and <= 8 seconds wall time per tick with 60s transient concurrency lock.
+ *  - Two-tier findings:
+ *      Class A (Auto-Repairable): `dirty_count > 0` or `coverage_pct < gate` -> auto-enqueued to `wp_evot_queue` (`reason = 'upgrade_audit'`).
+ *      Class B (Read-only Code Hints): non-whitelisted `data-*` attributes containing apparent English prose (>= 3 words) -> reported without mutating DOM.
+ *  - 4-channel notification upon completion: WP Admin notice + Admin Bar badge, version-deduplicated email via `Notifier`,
+ *    REST `/status` & `/queue/pending` summary, and Mode B automatic queue closure.
+ *
+ * @package EvolutionTranslate
+ */
+
+namespace EvolutionTranslate;
+
+defined( 'ABSPATH' ) || exit;
+
+final class UpgradeAuditor {
+
+	const STATE_OPT    = 'evot_upgrade_audit_state';
+	const TICK_HOOK    = 'evot_upgrade_audit_tick';
+	const LOCK_KEY     = 'evot_upgrade_audit_lock';
+	const BATCH_SIZE   = 8;
+	const MAX_TICK_SEC = 8.0;
+
+	/**
+	 * Register async chunked audit cron callback.
+	 */
+	public static function boot(): void {
+		add_action( self::TICK_HOOK, array( __CLASS__, 'runTick' ) );
+	}
+
+	/**
+	 * Unschedule pending audit tick and release lock (called on plugin deactivation).
+	 */
+	public static function unschedule(): void {
+		if ( function_exists( 'wp_clear_scheduled_hook' ) ) {
+			wp_clear_scheduled_hook( self::TICK_HOOK );
+		} elseif ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_unschedule_event' ) ) {
+			$ts = wp_next_scheduled( self::TICK_HOOK );
+			while ( $ts ) {
+				wp_unschedule_event( $ts, self::TICK_HOOK );
+				$ts = wp_next_scheduled( self::TICK_HOOK );
+			}
+		}
+		if ( function_exists( 'delete_transient' ) ) {
+			delete_transient( self::LOCK_KEY );
+		}
+	}
+
+	/**
+	 * Read persisted upgrade audit state with typed defaults.
+	 *
+	 * @return array<string,mixed>
+	 */
+	public static function getState(): array {
+		$raw = get_option( self::STATE_OPT, array() );
+		return array_merge(
+			array(
+				'status'                 => 'idle', // idle | running | done
+				'mode'                   => 'upgrade', // upgrade | manual
+				'full_site'              => false,
+				'from_version'           => '',
+				'to_version'             => '',
+				'cursor'                 => 0,
+				'total_targets'          => 0,
+				'scanned'                => 0,
+				'queue_ids'              => array(),
+				'class_a_pages'          => 0,
+				'class_a_dirty_segments' => 0,
+				'class_b_count'          => 0,
+				'enqueued_jobs'          => 0,
+				'findings_a'             => array(),
+				'findings_b'             => array(),
+				'email_sent_version'     => '',
+				'dismissed_version'      => '',
+				'notify_on_complete'     => true,
+				'started_at'             => 0,
+				'finished_at'            => 0,
+				'resolved_at'            => 0,
+			),
+			is_array( $raw ) ? $raw : array()
+		);
+	}
+
+	/**
+	 * Compact summary suitable for `GET /status`, `GET /queue/pending`, and Admin Bar.
+	 *
+	 * @return array<string,mixed>
+	 */
+	public static function getSummary(): array {
+		$s = self::getState();
+		return array(
+			'status'                 => (string) $s['status'],
+			'mode'                   => (string) $s['mode'],
+			'from_version'           => (string) $s['from_version'],
+			'to_version'             => (string) $s['to_version'],
+			'scanned'                => (int) $s['scanned'],
+			'total_targets'          => (int) $s['total_targets'],
+			'class_a_pages'          => (int) $s['class_a_pages'],
+			'class_a_dirty_segments' => (int) $s['class_a_dirty_segments'],
+			'class_b_count'          => (int) $s['class_b_count'],
+			'enqueued_jobs'          => (int) $s['enqueued_jobs'],
+			'started_at'             => (int) $s['started_at'],
+			'finished_at'            => (int) $s['finished_at'],
+			'resolved_at'            => (int) $s['resolved_at'],
+			'has_issues'             => ( (int) $s['class_a_pages'] > 0 || (int) $s['class_b_count'] > 0 ) && empty( $s['resolved_at'] ),
+		);
+	}
+
+	/**
+	 * Triggered strictly on real plugin version upgrades (NEVER on fresh installs with empty `$fromVersion`).
+	 * Persists cursor state and schedules an async +10s tick without doing any heavy work in `boot()`.
+	 */
+	public static function maybeScheduleOnUpgrade( string $fromVersion, string $toVersion ): bool {
+		$fromVersion = trim( $fromVersion );
+		$toVersion   = trim( $toVersion );
+		if ( '' === $fromVersion || '' === $toVersion || ! version_compare( $fromVersion, $toVersion, '<' ) ) {
+			return false;
+		}
+		if ( empty( Options::targetLangs() ) ) {
+			return false;
+		}
+		$prev = self::getState();
+		if ( $toVersion === (string) $prev['to_version'] && in_array( (string) $prev['status'], array( 'running', 'done' ), true ) ) {
+			return false;
+		}
+
+		$state = array(
+			'status'                 => 'running',
+			'mode'                   => 'upgrade',
+			'full_site'              => false,
+			'from_version'           => $fromVersion,
+			'to_version'             => $toVersion,
+			'cursor'                 => 0,
+			'total_targets'          => 0,
+			'scanned'                => 0,
+			'queue_ids'              => array(),
+			'class_a_pages'          => 0,
+			'class_a_dirty_segments' => 0,
+			'class_b_count'          => 0,
+			'enqueued_jobs'          => 0,
+			'findings_a'             => array(),
+			'findings_b'             => array(),
+			'email_sent_version'     => (string) ( $prev['email_sent_version'] ?? '' ),
+			'dismissed_version'      => '',
+			'notify_on_complete'     => true,
+			'started_at'             => time(),
+			'finished_at'            => 0,
+			'resolved_at'            => 0,
+		);
+		update_option( self::STATE_OPT, $state, false );
+		self::scheduleNextTick( 10 );
+		return true;
+	}
+
+	/**
+	 * Manually start (or restart) a site-wide missing-translation audit from WP Admin, REST API, or WP-CLI.
+	 *
+	 * @param bool $fullSite Whether to raise per-type scan caps for full-site coverage.
+	 * @param bool $runSync  When true (CLI / small-site manual call), execute ticks synchronously up to completion.
+	 * @param bool $notify   Whether to dispatch summary email if issues are found.
+	 * @return array<string,mixed>
+	 */
+	public static function startManualAudit( bool $fullSite = false, bool $runSync = false, bool $notify = false ): array {
+		if ( empty( Options::targetLangs() ) ) {
+			return array(
+				'ok'      => false,
+				'message' => '尚未启用任何目标语种，请先在「语种与前端切换器」勾选目标语言。',
+			);
+		}
+		$prev    = self::getState();
+		$targets = self::collectTargets( $fullSite );
+		$state   = array(
+			'status'                 => 'running',
+			'mode'                   => 'manual',
+			'full_site'              => $fullSite,
+			'from_version'           => (string) ( $prev['from_version'] ?? EVOT_VERSION ),
+			'to_version'             => EVOT_VERSION,
+			'cursor'                 => 0,
+			'total_targets'          => count( $targets ),
+			'scanned'                => 0,
+			'queue_ids'              => $targets,
+			'class_a_pages'          => 0,
+			'class_a_dirty_segments' => 0,
+			'class_b_count'          => 0,
+			'enqueued_jobs'          => 0,
+			'findings_a'             => array(),
+			'findings_b'             => array(),
+			'email_sent_version'     => (string) ( $prev['email_sent_version'] ?? '' ),
+			'dismissed_version'      => '',
+			'notify_on_complete'     => $notify,
+			'started_at'             => time(),
+			'finished_at'            => 0,
+			'resolved_at'            => 0,
+		);
+		update_option( self::STATE_OPT, $state, false );
+
+		if ( $runSync ) {
+			$guard = 0;
+			do {
+				$state = self::runTick();
+				++$guard;
+			} while ( 'running' === (string) ( $state['status'] ?? '' ) && $guard < 60 );
+		} else {
+			self::scheduleNextTick( 5 );
+		}
+
+		return array(
+			'ok'      => true,
+			'state'   => self::getState(),
+			'summary' => self::getSummary(),
+			'message' => 'running' === (string) ( self::getState()['status'] ?? '' )
+				? sprintf( '已启动全站漏翻分片体检（共 %d 个目标页，后台自动分批扫描中）。', count( $targets ) )
+				: sprintf( '全站漏翻体检已完成：扫描 %d 页，发现 %d 页待补翻（A 类）与 %d 条疑似 data-* 提示（B 类）。', (int) self::getState()['scanned'], (int) self::getState()['class_a_pages'], (int) self::getState()['class_b_count'] ),
+		);
+	}
+
+	/**
+	 * Dismiss current version's Admin notice banner cleanly.
+	 */
+	public static function dismissNotice(): void {
+		$state                      = self::getState();
+		$state['dismissed_version'] = (string) ( $state['to_version'] ?: EVOT_VERSION );
+		update_option( self::STATE_OPT, $state, false );
+	}
+
+	/**
+	 * Mark audit Class-A issues as resolved once the pending queue drains cleanly (Mode A or Mode B).
+	 */
+	public static function markAutoRepairedIfClean(): void {
+		$state = self::getState();
+		if ( 'done' === (string) $state['status'] && (int) $state['class_a_pages'] > 0 && empty( $state['resolved_at'] ) ) {
+			$state['resolved_at'] = time();
+			update_option( self::STATE_OPT, $state, false );
+		}
+	}
+
+	/**
+	 * Schedule the next single async audit tick.
+	 */
+	private static function scheduleNextTick( int $delaySeconds ): void {
+		if ( ! function_exists( 'wp_schedule_single_event' ) ) {
+			return;
+		}
+		if ( function_exists( 'wp_next_scheduled' ) && wp_next_scheduled( self::TICK_HOOK ) ) {
+			return;
+		}
+		wp_schedule_single_event( time() + max( 1, $delaySeconds ), self::TICK_HOOK );
+	}
+
+	/**
+	 * Collect prioritized post/page targets with strict caps so large sites never exhaust CPU/memory:
+	 *   1) Homepage (`page_on_front` or `0`)
+	 *   2) All published Pages (cap 100 default / 500 full)
+	 *   3) Representative 20 latest published items per public CPT (cap 100 full)
+	 *   4) Latest 30 published Posts (cap 200 full)
+	 *
+	 * @return array<int,int>
+	 */
+	public static function collectTargets( bool $fullSite = false ): array {
+		$targets = array();
+		$seen    = array();
+		$pushId  = static function ( int $pid ) use ( &$targets, &$seen ): void {
+			if ( $pid >= 0 && ! isset( $seen[ $pid ] ) ) {
+				$seen[ $pid ] = true;
+				$targets[]    = $pid;
+			}
+		};
+
+		$frontId = (int) get_option( 'page_on_front', 0 );
+		$pushId( $frontId > 0 ? $frontId : 0 );
+
+		if ( ! function_exists( 'get_posts' ) ) {
+			return $targets;
+		}
+
+		// 2) Published Pages.
+		$pageIds = get_posts(
+			array(
+				'post_type'      => 'page',
+				'post_status'    => 'publish',
+				'posts_per_page' => $fullSite ? 500 : 100,
+				'fields'         => 'ids',
+				'no_found_rows'  => true,
+				'orderby'        => 'menu_order ID',
+				'order'          => 'ASC',
+			)
+		);
+		foreach ( (array) $pageIds as $pid ) {
+			$pushId( (int) $pid );
+		}
+
+		// 3) Representative items from each public CPT (excluding post/page/attachment).
+		if ( function_exists( 'get_post_types' ) ) {
+			$pubTypes = get_post_types( array( 'public' => true ), 'names' );
+			foreach ( (array) $pubTypes as $pt ) {
+				$pt = sanitize_key( (string) $pt );
+				if ( '' === $pt || in_array( $pt, array( 'post', 'page', 'attachment' ), true ) ) {
+					continue;
+				}
+				$cptIds = get_posts(
+					array(
+						'post_type'      => $pt,
+						'post_status'    => 'publish',
+						'posts_per_page' => $fullSite ? 100 : 20,
+						'fields'         => 'ids',
+						'no_found_rows'  => true,
+						'orderby'        => 'modified',
+						'order'          => 'DESC',
+					)
+				);
+				foreach ( (array) $cptIds as $pid ) {
+					$pushId( (int) $pid );
+				}
+			}
+		}
+
+		// 4) Latest Posts.
+		$postIds = get_posts(
+			array(
+				'post_type'      => 'post',
+				'post_status'    => 'publish',
+				'posts_per_page' => $fullSite ? 200 : 30,
+				'fields'         => 'ids',
+				'no_found_rows'  => true,
+				'orderby'        => 'date',
+				'order'          => 'DESC',
+			)
+		);
+		foreach ( (array) $postIds as $pid ) {
+			$pushId( (int) $pid );
+		}
+
+		return $targets;
+	}
+
+	/**
+	 * Execute a single bounded audit batch (<= 8 URLs, <= 8 seconds) with 60s transient concurrency lock.
+	 *
+	 * @param callable|null $htmlFetcher Optional `function(int $postId, string $url): string` injector for unit tests.
+	 * @return array<string,mixed> Updated state.
+	 */
+	public static function runTick( ?callable $htmlFetcher = null ): array {
+		$state = self::getState();
+		if ( 'running' !== (string) $state['status'] ) {
+			return $state;
+		}
+
+		$targetLangs = Options::targetLangs();
+		if ( empty( $targetLangs ) ) {
+			$state['status']      = 'done';
+			$state['finished_at'] = time();
+			update_option( self::STATE_OPT, $state, false );
+			return $state;
+		}
+
+		// 60-second transient lock prevents overlapping ticks on busy sites.
+		if ( function_exists( 'get_transient' ) && get_transient( self::LOCK_KEY ) ) {
+			self::scheduleNextTick( 20 );
+			return $state;
+		}
+		if ( function_exists( 'set_transient' ) ) {
+			set_transient( self::LOCK_KEY, 1, 60 );
+		}
+
+		$t0 = microtime( true );
+		try {
+			if ( empty( $state['queue_ids'] ) && 0 === (int) $state['cursor'] ) {
+				$state['queue_ids']     = self::collectTargets( ! empty( $state['full_site'] ) );
+				$state['total_targets'] = count( $state['queue_ids'] );
+			}
+
+			$queueIds  = (array) $state['queue_ids'];
+			$total     = count( $queueIds );
+			$cursor    = (int) $state['cursor'];
+			$gate      = (int) Options::get( 'indexation_gate_pct', 95 );
+			$processed = 0;
+
+			while ( $cursor < $total && $processed < self::BATCH_SIZE ) {
+				if ( $processed > 0 && ( microtime( true ) - $t0 ) >= self::MAX_TICK_SEC ) {
+					break;
+				}
+				$pid    = (int) $queueIds[ $cursor ];
+				$srcUrl = $pid > 0 && function_exists( 'get_permalink' ) ? (string) get_permalink( $pid ) : home_url( '/' );
+				$title  = $pid > 0 && function_exists( 'get_the_title' ) ? (string) get_the_title( $pid ) : 'Homepage';
+				if ( '' === trim( $title ) ) {
+					$title = $pid > 0 ? ( 'Post #' . $pid ) : 'Homepage';
+				}
+
+				$rawHtml = '';
+				if ( null !== $htmlFetcher ) {
+					$rawHtml = (string) $htmlFetcher( $pid, $srcUrl );
+				} else {
+					$rawHtml = DomExtractor::fetchSourceHtml( Router::urlForLang( $srcUrl, Router::sourceLang() ) );
+					if ( '' === $rawHtml && $pid > 0 && function_exists( 'get_post' ) ) {
+						$pObj = get_post( $pid );
+						if ( $pObj ) {
+							$rawHtml = DomExtractor::buildLocalPostHtml( $pObj );
+						}
+					}
+				}
+
+				if ( '' !== trim( $rawHtml ) ) {
+					// Class A: Directly translatable dirty segments / sub-gate coverage.
+					$bundle     = DomExtractor::extractBundle( $pid, $srcUrl, $targetLangs, $rawHtml );
+					$dirtyLangs = array();
+					$maxDirty   = 0;
+					$minCov     = 100.0;
+					foreach ( $targetLangs as $lc ) {
+						$st    = $bundle['lang_status'][ $lc ] ?? array();
+						$dCnt  = (int) ( $st['dirty_count'] ?? 0 );
+						$cPct  = (float) ( $st['coverage_pct'] ?? 100.0 );
+						$tCnt  = (int) ( $st['total'] ?? 0 );
+						if ( $tCnt > 0 && ( $dCnt > 0 || ( $gate > 0 && $cPct < (float) $gate ) ) ) {
+							$dirtyLangs[] = $lc;
+							if ( $dCnt > $maxDirty ) {
+								$maxDirty = $dCnt;
+							}
+							if ( $cPct < $minCov ) {
+								$minCov = $cPct;
+							}
+						}
+					}
+
+					if ( ! empty( $dirtyLangs ) ) {
+						$state['class_a_pages']          = (int) $state['class_a_pages'] + 1;
+						$state['class_a_dirty_segments'] = (int) $state['class_a_dirty_segments'] + $maxDirty;
+						if ( $pid > 0 ) {
+							$added                  = QueueWorker::enqueuePost( $pid, $dirtyLangs, 'upgrade_audit' );
+							$state['enqueued_jobs'] = (int) $state['enqueued_jobs'] + $added;
+						}
+						if ( count( (array) $state['findings_a'] ) < 100 ) {
+							$state['findings_a'][] = array(
+								'post_id'      => $pid,
+								'title'        => mb_substr( $title, 0, 100, 'UTF-8' ),
+								'url'          => $srcUrl,
+								'langs'        => $dirtyLangs,
+								'dirty_count'  => $maxDirty,
+								'min_coverage' => $minCov,
+							);
+						}
+					}
+
+					// Class B: Read-only heuristic check for unwhitelisted prose-like `data-*` attributes.
+					$suspects = DomExtractor::detectSuspiciousDataAttrs( $rawHtml, 8 );
+					if ( ! empty( $suspects ) ) {
+						$state['class_b_count'] = (int) $state['class_b_count'] + count( $suspects );
+						foreach ( $suspects as $sp ) {
+							if ( count( (array) $state['findings_b'] ) >= 50 ) {
+								break;
+							}
+							$state['findings_b'][] = array(
+								'post_id' => $pid,
+								'title'   => mb_substr( $title, 0, 80, 'UTF-8' ),
+								'url'     => $srcUrl,
+								'attr'    => (string) $sp['attr'],
+								'sample'  => (string) $sp['sample'],
+							);
+						}
+					}
+				}
+
+				++$cursor;
+				++$processed;
+				$state['scanned'] = (int) $state['scanned'] + 1;
+			}
+
+			$state['cursor'] = $cursor;
+
+			if ( $cursor < $total ) {
+				update_option( self::STATE_OPT, $state, false );
+				self::scheduleNextTick( 15 );
+			} else {
+				$state['status']      = 'done';
+				$state['finished_at'] = time();
+				$state['queue_ids']   = array(); // Free option space once completed.
+
+				$hasIssues = ( (int) $state['class_a_pages'] > 0 || (int) $state['class_b_count'] > 0 );
+				if ( $hasIssues && (int) $state['enqueued_jobs'] > 0 && LlmClient::isConfigured() ) {
+					QueueWorker::scheduleCron();
+				}
+
+				// Channel 2: Send 1 immediate deduplicated email when issues exist (silent when 0 missing!).
+				$toVer       = (string) ( $state['to_version'] ?: EVOT_VERSION );
+				$alreadySent = ( 'upgrade' === (string) $state['mode'] && $toVer === (string) ( $state['email_sent_version'] ?? '' ) );
+				if ( $hasIssues && ! empty( $state['notify_on_complete'] ) && ! $alreadySent && class_exists( __NAMESPACE__ . '\\Notifier' ) ) {
+					$mailRes = Notifier::sendUpgradeAuditEmail( $state );
+					if ( ! empty( $mailRes['sent'] ) && 'upgrade' === (string) $state['mode'] ) {
+						$state['email_sent_version'] = $toVer;
+					}
+				}
+
+				update_option( self::STATE_OPT, $state, false );
+			}
+		} finally {
+			if ( function_exists( 'delete_transient' ) ) {
+				delete_transient( self::LOCK_KEY );
+			}
+		}
+
+		return $state;
+	}
+}

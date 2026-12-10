@@ -152,6 +152,67 @@ final class Cli extends \WP_CLI_Command {
 	}
 
 	/**
+	 * Rebuild all O(1) compiled PHP snapshots, invalidate OPcache, and purge EvolutionCache (v1.4.0).
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--lang=<code>]
+	 * : Optional single target language code (default: all active target languages).
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp evot rebuild-snapshots
+	 *     wp evot rebuild-snapshots --lang=ar
+	 *
+	 * @subcommand rebuild-snapshots
+	 */
+	public function rebuild_snapshots( array $args, array $assoc_args ): void {
+		$lang = isset( $assoc_args['lang'] ) ? sanitize_key( (string) $assoc_args['lang'] ) : '';
+		$res  = BundleStore::rebuildSnapshots( $lang );
+		if ( ! empty( $res['ok'] ) ) {
+			\WP_CLI::success( sprintf( 'Rebuilt %d compiled snapshots (flushed %d stale files) across [%s] and purged page cache.', (int) $res['recompiled'], (int) $res['flushed'], implode( ',', (array) $res['langs'] ) ) );
+		} else {
+			\WP_CLI::error( (string) ( $res['error'] ?? 'Snapshot rebuild failed.' ) );
+		}
+	}
+
+	/**
+	 * Run full or representative site-wide missing-translation audit (Class A auto-enqueued + Class B data-* hints) (v1.4.0).
+	 *
+	 * ## OPTIONS
+	 *
+	 * [--full]
+	 * : Raise scan caps for full-site coverage.
+	 *
+	 * [--notify]
+	 * : Send summary email if issues are found.
+	 *
+	 * ## EXAMPLES
+	 *
+	 *     wp evot audit --full
+	 */
+	public function audit( array $args, array $assoc_args ): void {
+		$full   = isset( $assoc_args['full'] );
+		$notify = isset( $assoc_args['notify'] );
+		$res    = UpgradeAuditor::startManualAudit( $full, true, $notify );
+		if ( empty( $res['ok'] ) ) {
+			\WP_CLI::error( (string) ( $res['message'] ?? 'Audit failed.' ) );
+			return;
+		}
+		$st = (array) ( $res['state'] ?? array() );
+		\WP_CLI::success(
+			sprintf(
+				'Audit complete: scanned %d URLs | Class-A missing pages: %d (%d dirty segments, %d queue jobs) | Class-B suspicious data-* hints: %d',
+				(int) ( $st['scanned'] ?? 0 ),
+				(int) ( $st['class_a_pages'] ?? 0 ),
+				(int) ( $st['class_a_dirty_segments'] ?? 0 ),
+				(int) ( $st['enqueued_jobs'] ?? 0 ),
+				(int) ( $st['class_b_count'] ?? 0 )
+			)
+		);
+	}
+
+	/**
 	 * Rotate `X-EvolutionTranslate-Key`.
 	 */
 	public function rotate_key(): void {
@@ -161,3 +222,4 @@ final class Cli extends \WP_CLI_Command {
 }
 
 \WP_CLI::add_command( 'evolutiontranslate', Cli::class );
+\WP_CLI::add_command( 'evot', Cli::class );

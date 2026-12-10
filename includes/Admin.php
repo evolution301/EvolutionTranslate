@@ -30,8 +30,73 @@ final class Admin {
 		add_action( 'admin_init', array( __CLASS__, 'registerSettings' ) );
 		add_action( 'admin_init', array( __CLASS__, 'registerPostColumns' ), 99 );
 		add_action( 'admin_head-edit.php', array( __CLASS__, 'renderPostColumnsCss' ) );
+		add_action( 'admin_notices', array( __CLASS__, 'renderUpgradeAuditNotice' ) );
 		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'enqueueAssets' ) );
 		add_filter( 'plugin_action_links_' . plugin_basename( EVOT_FILE ), array( __CLASS__, 'pluginActionLinks' ) );
+	}
+
+	/**
+	 * Render V5 Leica-Silver WP Admin notice banner after a post-upgrade or manual site-wide audit (v1.4.0).
+	 */
+	public static function renderUpgradeAuditNotice(): void {
+		if ( ! current_user_can( 'manage_options' ) || ! class_exists( __NAMESPACE__ . '\\UpgradeAuditor' ) ) {
+			return;
+		}
+		if ( ! empty( $_GET['evot_dismiss_audit'] ) && ! empty( $_GET['_wpnonce'] ) && function_exists( 'wp_verify_nonce' ) && wp_verify_nonce( sanitize_text_field( wp_unslash( (string) $_GET['_wpnonce'] ) ), 'evot_dismiss_audit' ) ) {
+			UpgradeAuditor::dismissNotice();
+			return;
+		}
+
+		$st = UpgradeAuditor::getState();
+		if ( 'idle' === (string) $st['status'] ) {
+			return;
+		}
+		$toVer = (string) ( $st['to_version'] ?: EVOT_VERSION );
+		if ( $toVer === (string) ( $st['dismissed_version'] ?? '' ) && 'running' !== (string) $st['status'] ) {
+			return;
+		}
+
+		$isRunning   = ( 'running' === (string) $st['status'] );
+		$classAPages = (int) $st['class_a_pages'];
+		$classADirty = (int) $st['class_a_dirty_segments'];
+		$classBCount = (int) $st['class_b_count'];
+		$scanned     = (int) $st['scanned'];
+		$total       = (int) $st['total_targets'];
+		$resolved    = ! empty( $st['resolved_at'] );
+		$hasIssues   = ( $classAPages > 0 || $classBCount > 0 ) && ! $resolved;
+
+		$dashUrl    = admin_url( 'admin.php?page=' . self::MENU_SLUG . '&tab=dashboard#evotAuditCard' );
+		$takeUrl    = admin_url( 'admin.php?page=' . self::MENU_SLUG . '&tab=takeover' );
+		$dismissUrl = function_exists( 'wp_nonce_url' )
+			? wp_nonce_url( add_query_arg( 'evot_dismiss_audit', '1' ), 'evot_dismiss_audit' )
+			: '';
+
+		$dotColor = $isRunning ? '#D97706' : ( $hasIssues ? '#E11D48' : '#0284C7' );
+		echo '<div class="notice" style="background:#FFFFFF;border:1px solid #E4E4E7;border-left:3px solid #09090B;border-radius:10px;padding:12px 16px;margin:12px 20px 8px 0;color:#09090B;box-shadow:0 1px 2px rgba(9,9,11,.04);">';
+		echo '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">';
+		echo '<div style="display:flex;align-items:center;gap:8px;font-size:13px;">';
+		echo '<span style="width:7px;height:7px;border-radius:50%;background:' . esc_attr( $dotColor ) . ';display:inline-block;flex:none;"></span>';
+		if ( $isRunning ) {
+			echo '<strong>EvolutionTranslate v' . esc_html( $toVer ) . ' 升级后全站漏翻体检进行中</strong>'
+				. ' · 已分片扫描 <code>' . $scanned . '/' . max( $scanned, $total ) . '</code> 页（不阻塞站点运行，稍后刷新查看报告）。';
+		} elseif ( $hasIssues ) {
+			echo '<strong>EvolutionTranslate v' . esc_html( $toVer ) . ' 全站漏翻体检发现待处理项</strong>'
+				. ' · 已扫 <strong>' . $scanned . '</strong> 页：<strong>' . $classAPages . '</strong> 页待补翻（' . $classADirty . ' 段已自动入队）'
+				. ( $classBCount > 0 ? ' · <strong>' . $classBCount . '</strong> 条疑似 <code>data-*</code> 属性提示' : '' ) . '。';
+		} else {
+			echo '<strong>EvolutionTranslate v' . esc_html( $toVer ) . ' 全站漏翻体检通过</strong>'
+				. ' · 已扫 <strong>' . $scanned . '</strong> 页，未发现待补翻内容' . ( $resolved ? '（此前漏翻项已全部补齐）' : '' ) . '。';
+		}
+		echo '</div>';
+		echo '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">';
+		echo '<a href="' . esc_url( $dashUrl ) . '" style="display:inline-block;padding:5px 11px;border-radius:7px;background:#09090B;color:#FFFFFF;font-size:12px;font-weight:600;text-decoration:none;">查看漏翻明细</a>';
+		if ( $hasIssues ) {
+			echo '<a href="' . esc_url( $takeUrl ) . '" style="display:inline-block;padding:5px 11px;border-radius:7px;background:#F4F4F5;border:1px solid #D4D4D8;color:#09090B;font-size:12px;font-weight:600;text-decoration:none;">一键补翻 / 复制 AI 接管指令</a>';
+		}
+		if ( '' !== $dismissUrl ) {
+			echo '<a href="' . esc_url( $dismissUrl ) . '" style="font-size:12px;color:#71717A;text-decoration:none;padding:4px 6px;">忽略</a>';
+		}
+		echo '</div></div></div>';
 	}
 
 	/**
@@ -144,6 +209,8 @@ final class Admin {
 					return;
 				}
 				$pendingPosts = QueueWorker::countPendingPosts();
+				$auditSum     = class_exists( __NAMESPACE__ . '\\UpgradeAuditor' ) ? UpgradeAuditor::getSummary() : array();
+				$auditIssues  = ! empty( $auditSum['has_issues'] );
 				$url          = admin_url( 'admin.php?page=' . self::MENU_SLUG );
 				if ( ! is_admin() && is_singular() ) {
 					$url = add_query_arg(
@@ -155,12 +222,16 @@ final class Admin {
 					);
 				} elseif ( $pendingPosts > 0 ) {
 					$url = add_query_arg( array( 'tab' => 'takeover' ), $url );
+				} elseif ( $auditIssues ) {
+					$url = add_query_arg( array( 'tab' => 'dashboard' ), $url ) . '#evotAuditCard';
 				}
 
 				$title = 'EvoTranslate · ' . strtoupper( Router::currentLang() );
 				if ( $pendingPosts > 0 ) {
 					$title .= ' <span style="display:inline-block;margin-left:5px;padding:0 6px;border-radius:999px;background:#E11D48;color:#FFFFFF;font-size:11px;font-weight:700;line-height:16px;vertical-align:middle;">'
 						. (int) $pendingPosts . ' 待补翻</span>';
+				} elseif ( $auditIssues ) {
+					$title .= ' <span style="display:inline-block;margin-left:5px;padding:0 6px;border-radius:999px;background:#D97706;color:#FFFFFF;font-size:11px;font-weight:700;line-height:16px;vertical-align:middle;">体检提示</span>';
 				}
 
 				$wp_admin_bar->add_node(
@@ -347,6 +418,7 @@ final class Admin {
 		$footLabel = $footKb >= 1024 ? round( $footKb / 1024, 2 ) . ' MB' : max( 0.1, $footKb ) . ' KB';
 
 		$restBase       = rtrim( rest_url( Rest::NS ), '/' );
+		$auditState     = class_exists( __NAMESPACE__ . '\\UpgradeAuditor' ) ? UpgradeAuditor::getState() : array();
 		$notifyState    = Notifier::getState();
 		$adminEmail     = (string) get_option( 'admin_email', '' );
 		$effRecipients  = Options::notifyRecipients();
@@ -560,6 +632,105 @@ final class Admin {
 									</tbody>
 								</table>
 							</div>
+						</div>
+
+						<!-- v1.4.0 Post-Upgrade / On-Demand Site-Wide Missing Translation Audit Card -->
+						<?php
+						$auStatus    = (string) ( $auditState['status'] ?? 'idle' );
+						$auScanned   = (int) ( $auditState['scanned'] ?? 0 );
+						$auTotal     = (int) ( $auditState['total_targets'] ?? 0 );
+						$auClassA    = (int) ( $auditState['class_a_pages'] ?? 0 );
+						$auDirtySeg  = (int) ( $auditState['class_a_dirty_segments'] ?? 0 );
+						$auClassB    = (int) ( $auditState['class_b_count'] ?? 0 );
+						$auFindingsA = (array) ( $auditState['findings_a'] ?? array() );
+						$auFindingsB = (array) ( $auditState['findings_b'] ?? array() );
+						$auResolved  = ! empty( $auditState['resolved_at'] );
+						$auDotCls    = 'running' === $auStatus ? 'evos-dot--warn' : ( ( ( $auClassA > 0 || $auClassB > 0 ) && ! $auResolved ) ? 'evos-dot--err' : 'evos-dot--ok' );
+						?>
+						<div class="evos-card evos-mt-14" id="evotAuditCard">
+							<div class="evos-card__head">
+								<div>
+									<h2>全站漏翻与 data-* 属性体检中心（v1.4.0）</h2>
+									<p class="evos-hint">插件升级后自动异步分片巡检（每批 &le;8 页 / &le;8 秒），精准区分「A 类可直接补翻」与「B 类疑似未标注 data-* 属性提示」。</p>
+								</div>
+								<span class="evos-chip">
+									<span class="evos-dot <?php echo esc_attr( $auDotCls ); ?>"></span>
+									<?php
+									if ( 'running' === $auStatus ) {
+										echo '分片体检中 ' . $auScanned . '/' . max( $auScanned, $auTotal );
+									} elseif ( 'done' === $auStatus ) {
+										echo $auResolved ? '已自动补齐归零' : ( ( $auClassA > 0 || $auClassB > 0 ) ? 'A类 ' . $auClassA . ' 页 · B类 ' . $auClassB . ' 条' : '全站通过（0 漏翻）' );
+									} else {
+										echo '待运行体检';
+									}
+									?>
+								</span>
+							</div>
+
+							<div class="evos-btn-row evos-mt-10" style="flex-wrap:wrap;">
+								<button type="button" class="evos-btn evos-btn--pri" id="evotBtnRunAudit">手动重跑全站体检</button>
+								<button type="button" class="evos-btn evos-btn--sec" id="evotBtnRunAuditFull">深度全量体检（扩大上限）</button>
+								<button type="button" class="evos-btn evos-btn--sec" id="evotBtnRebuildSnapshots">重建全部 O(1) 快照并清缓存</button>
+								<button type="button" class="evos-btn evos-btn--sec" id="evotBtnCopyAuditPrompt" data-prompt="<?php echo esc_attr( $incPrompt ); ?>">复制给 AI Agent 的一键接管指令</button>
+							</div>
+
+							<?php if ( ! empty( $auFindingsA ) ) : ?>
+								<div class="evos-mt-14">
+									<div class="evos-lbl" style="margin-bottom:6px;">A 类 · 可直接补翻页面（共 <?php echo $auClassA; ?> 页 / <?php echo $auDirtySeg; ?> 段，已自动入队）</div>
+									<div class="evos-tbl-wrap">
+										<table class="evos-tbl">
+											<thead>
+												<tr>
+													<th>页面 / 文章</th>
+													<th>待补翻语种</th>
+													<th class="evos-num-col">脏段数</th>
+													<th class="evos-num-col">最低覆盖率</th>
+												</tr>
+											</thead>
+											<tbody>
+												<?php foreach ( array_slice( $auFindingsA, 0, 20 ) as $fa ) : ?>
+													<tr>
+														<td>
+															<a href="<?php echo esc_url( admin_url( 'admin.php?page=' . self::MENU_SLUG . '&tab=studio&post_id=' . (int) ( $fa['post_id'] ?? 0 ) ) ); ?>" style="color:var(--evos-ink);font-weight:600;text-decoration:none;">
+																<?php echo esc_html( (string) ( $fa['title'] ?? '#' ) ); ?>
+															</a>
+														</td>
+														<td class="evos-mono"><?php echo esc_html( implode( ', ', array_map( 'strtoupper', (array) ( $fa['langs'] ?? array() ) ) ) ); ?></td>
+														<td class="evos-mono evos-num-col"><?php echo (int) ( $fa['dirty_count'] ?? 0 ); ?></td>
+														<td class="evos-mono evos-num-col"><?php echo esc_html( (string) round( (float) ( $fa['min_coverage'] ?? 0 ), 1 ) ); ?>%</td>
+													</tr>
+												<?php endforeach; ?>
+											</tbody>
+										</table>
+									</div>
+								</div>
+							<?php endif; ?>
+
+							<?php if ( ! empty( $auFindingsB ) ) : ?>
+								<div class="evos-mt-14">
+									<div class="evos-lbl" style="margin-bottom:6px;">B 类 · 疑似未标注 data-* 业务文案提示（只读提示，未盲目改写，共 <?php echo $auClassB; ?> 条）</div>
+									<div class="evos-tbl-wrap">
+										<table class="evos-tbl">
+											<thead>
+												<tr>
+													<th>所在页面</th>
+													<th>属性名</th>
+													<th>内容摘录（建议改用 data-evot-* 或在 Tab 4 按需勾选）</th>
+												</tr>
+											</thead>
+											<tbody>
+												<?php foreach ( array_slice( $auFindingsB, 0, 15 ) as $fb ) : ?>
+													<tr>
+														<td><?php echo esc_html( (string) ( $fb['title'] ?? '#' ) ); ?></td>
+														<td class="evos-mono"><?php echo esc_html( (string) ( $fb['attr'] ?? '' ) ); ?></td>
+														<td><?php echo esc_html( (string) ( $fb['sample'] ?? '' ) ); ?></td>
+													</tr>
+												<?php endforeach; ?>
+											</tbody>
+										</table>
+									</div>
+								</div>
+							<?php endif; ?>
 						</div>
 					</div>
 				</section>
@@ -841,7 +1012,7 @@ final class Admin {
 						<form method="post" action="options.php" class="evos-form">
 							<?php settings_fields( 'evot_settings_group' ); ?>
 							<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_form_submit]" value="1" />
-							<?php foreach ( array( 'transcreation_seo', 'cf7_attribution', 'seo_hreflang', 'seo_translate_meta', 'seo_translate_jsonld', 'seo_translate_alt', 'sitemap_multilang', 'rtl_auto_fix', 'cache_synergy', 'github_updates', 'wipe_on_uninstall' ) as $tf ) : ?>
+							<?php foreach ( array( 'transcreation_seo', 'cf7_attribution', 'seo_hreflang', 'seo_translate_meta', 'seo_translate_jsonld', 'seo_translate_alt', 'extra_translatable_attrs', 'sitemap_multilang', 'rtl_auto_fix', 'cache_synergy', 'github_updates', 'wipe_on_uninstall' ) as $tf ) : ?>
 								<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_tab_fields][]" value="<?php echo esc_attr( $tf ); ?>" />
 							<?php endforeach; ?>
 
@@ -898,6 +1069,21 @@ final class Admin {
 										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[cache_synergy]" value="1" <?php checked( 1, (int) $opts['cache_synergy'] ); ?> /> 译文更新后自动精准刷新 EvolutionCache 对应 URL 缓存</label>
 										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[github_updates]" value="1" <?php checked( 1, (int) $opts['github_updates'] ); ?> /> 启用 GitHub 官方 Release 免授权码一键自动更新</label>
 										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[wipe_on_uninstall]" value="1" <?php checked( 1, (int) $opts['wipe_on_uninstall'] ); ?> /> 卸载删除插件时同时清空全部译文数据库表（默认关闭防误删）</label>
+									</div>
+
+									<?php $extraAttrs = (array) ( $opts['extra_translatable_attrs'] ?? array() ); ?>
+									<div class="evos-divider"></div>
+									<div class="evos-field">
+										<label class="evos-lbl">高级 · 额外允许翻译的 HTML 业务属性白名单（默认关闭防误翻；专用 <code>data-evot-*</code> 与 <code>&lt;template data-evot-translate="1"&gt;</code> 已始终默认支持）</label>
+										<div class="evos-preset-bar evos-mt-6" style="gap:8px;flex-wrap:wrap;">
+											<?php foreach ( Options::OPTIONAL_EXTRA_ATTRS as $optAttr ) : ?>
+												<label class="evos-chip" style="cursor:pointer;gap:6px;padding:5px 10px;">
+													<input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[extra_translatable_attrs][]" value="<?php echo esc_attr( $optAttr ); ?>" <?php checked( in_array( $optAttr, $extraAttrs, true ) ); ?> />
+													<code style="font-size:11.5px;"><?php echo esc_html( $optAttr ); ?></code>
+												</label>
+											<?php endforeach; ?>
+										</div>
+										<p class="evos-hint evos-mt-6">硬保护：<code>data-id</code> / <code>data-slug</code> / <code>data-sku</code> / <code>data-json</code> 等技术属性永不翻译；动态 JS 文案请通过 <code>evot_register_js_strings()</code> + <code>window.EVOT_T()</code> 零 SQL 接入。</p>
 									</div>
 
 									<div class="evos-mt-14">

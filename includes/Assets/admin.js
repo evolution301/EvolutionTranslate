@@ -1,4 +1,4 @@
-/* EvolutionTranslate v1.2.0 — VI 2.0 Admin Console Controller (Zero external deps) */
+/* EvolutionTranslate v1.4.0 — VI 2.0 Admin Console Controller (Zero external deps) */
 (function () {
   'use strict';
 
@@ -960,6 +960,66 @@
     var btnDetectLlm = document.getElementById('evotBtnDetectBrandLlm');
     if (btnDetectLlm) {
       btnDetectLlm.addEventListener('click', function () { runBrandDetect(true, btnDetectLlm); });
+    }
+
+    function triggerSiteAudit(fullSite, btn) {
+      if (btn) btn.disabled = true;
+      toast(fullSite ? '正在启动深度全量漏翻体检（后台异步分片扫描）...' : '正在启动全站漏翻体检（后台异步分片扫描）...');
+      api('/audit/run', 'POST', { full_site: !!fullSite, sync: false, notify: false }).then(function (res) {
+        if (btn) btn.disabled = false;
+        toast((res && res.message) ? res.message : '已启动全站漏翻体检');
+        if (res && res.ok) {
+          setTimeout(function () { window.location.reload(); }, 1000);
+        }
+      }).catch(function () {
+        if (btn) btn.disabled = false;
+        toast('启动体检失败，请检查网络连接。');
+      });
+    }
+
+    var btnRunAudit = document.getElementById('evotBtnRunAudit');
+    if (btnRunAudit) {
+      btnRunAudit.addEventListener('click', function () { triggerSiteAudit(false, btnRunAudit); });
+    }
+    var btnRunAuditFull = document.getElementById('evotBtnRunAuditFull');
+    if (btnRunAuditFull) {
+      btnRunAuditFull.addEventListener('click', function () { triggerSiteAudit(true, btnRunAuditFull); });
+    }
+
+    var btnRebuildSnap = document.getElementById('evotBtnRebuildSnapshots');
+    if (btnRebuildSnap) {
+      btnRebuildSnap.addEventListener('click', function () {
+        btnRebuildSnap.disabled = true;
+        toast('正在重建全部 O(1) PHP 编译快照并刷新 OPcache / EvolutionCache...');
+        api('/snapshots/rebuild', 'POST', {}).then(function (res) {
+          btnRebuildSnap.disabled = false;
+          if (res && res.ok) {
+            toast('重建完成：重编 ' + (res.recompiled || 0) + ' 个快照，清理 ' + (res.flushed || 0) + ' 个旧文件！');
+          } else {
+            toast((res && res.error) ? res.error : '重建快照失败');
+          }
+        }).catch(function () {
+          btnRebuildSnap.disabled = false;
+          toast('重建快照请求异常，请重试。');
+        });
+      });
+    }
+
+    var btnCopyAuditPrompt = document.getElementById('evotBtnCopyAuditPrompt');
+    if (btnCopyAuditPrompt) {
+      btnCopyAuditPrompt.addEventListener('click', function () {
+        var txt = btnCopyAuditPrompt.getAttribute('data-prompt') || '';
+        if (!txt) return;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(txt).then(function () {
+            toast('已复制 AI Agent 接管补翻指令！');
+          }).catch(function () {
+            toast('复制失败，请前往「AI 接管 & 自动队列」手动复制');
+          });
+        } else {
+          toast('当前浏览器环境不支持一键复制，请前往「AI 接管 & 自动队列」手动复制');
+        }
+      });
     }
   }
 

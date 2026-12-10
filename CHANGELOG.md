@@ -2,6 +2,25 @@
 
 All notable changes to **EvolutionTranslate** are documented in this file.
 
+## [1.4.0] - 2026-12-10
+
+### Added & Improved
+- **Safe `data-*` Attribute Whitelist, Attribute URL Rewriting & `<template>` Opt-In (`DomExtractor`, `Options`, `Admin`)**:
+  - Natively extracts and translates explicit `data-evot-text`, `data-evot-title`, `data-evot-desc`, `data-evot-label`, and `data-evot-caption` attributes, with an `evot_translatable_attrs` filter and Tab 4 opt-in checkboxes for common generic attributes (`data-title`, `data-desc`, `data-tooltip`, `data-caption`, `data-label`, `data-spec`, `title` — all off by default while hard-blocking technical attrs like `data-id`, `data-slug`, `data-sku`, `data-json`).
+  - Automatically prefixes internal links inside `data-evot-url`, `data-evot-href` (and `evot_url_attrs` filter) with the active `/<lang>/` prefix via `Router::urlForLang()` (honoring `data-evot-no-rewrite`).
+  - Supports `<template data-evot-translate="1">` for zero-JS-dictionary server-side modal/drawer localization while keeping ordinary `<template>` tags 100% untouched.
+- **0-SQL Frontend JS Dictionary Bridge (`FormBridge`, `DomExtractor`, `Rest`, `evolution-translate.php`)**:
+  - Added global helpers `evot_register_js_strings( $group, $strings )`, `evot_t( $text, $lang )`, and `evot_js_strings` filter so dynamic JS UIs (drawers, modals, filters) enter the same semantic translation lifecycle (`ctx = 'js_ui'`) and compile into `O(1)` OPcache snapshots.
+  - Emits XSS-safe `window.EVOT_DICT` (`JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT`) and ~10-line `window.EVOT_T(str, vars)` with `{placeholder}` interpolation in `<head>` (0 SQL, 0 AJAX, 0 MutationObserver).
+- **Theme PHP Template Change Fingerprint Watcher (`QueueWorker`, `Rest`)**:
+  - Ultra-fast (`<5ms`) mtime+size SHA-1 fingerprint of active theme/child-theme PHP templates (`header/footer/page/single/archive/inc/*.php`); upon template edits, enqueues Homepage + 1 representative URL per public post type (`reason = 'theme_changed'`) for Mode A / Mode B pickup.
+- **Post-Upgrade Asynchronous Chunked Site-Wide Auditor & 4-Channel Alerts (`UpgradeAuditor`, `Notifier`, `Admin`, `Rest`, `Cli`)**:
+  - On real plugin version upgrades (never on fresh installs), writes cursor state and schedules a non-blocking `+10s` async WP-Cron tick (`evot_upgrade_audit_tick`, 60s transient lock, `<= 8` URLs & `<= 8s` per batch, `+15s` continuation).
+  - Separates **Class A (Auto-Repairable missing segments / `<95%` pages -> auto-enqueued with `reason = 'upgrade_audit'`)** from **Class B (Read-only heuristic hints for unwhitelisted prose-like `data-*` attributes)**.
+  - 4-channel notification upon completion: V5 Leica-Silver WP Admin top notice & Admin Bar indicator, 1 version-deduplicated email via `Notifier::sendUpgradeAuditEmail()` (silent when 0 issues, zero plaintext API keys), REST `/status` & `/queue/pending` `upgrade_audit` summary, and automatic Mode B closure.
+- **Operations APIs & WP-CLI (`BundleStore`, `Rest`, `Cli`)**:
+  - Added `POST /wp-json/evolutiontranslate/v1/snapshots/rebuild` (optional `lang`), `POST /audit/run`, `GET /audit/status`, and WP-CLI `wp evot audit [--full] [--notify]` & `wp evot rebuild-snapshots [--lang=<code>]`.
+
 ## [1.3.0] - 2026-12-09
 
 ### Security Hardening (Open-Source Red-Team Audit)

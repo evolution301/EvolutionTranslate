@@ -226,14 +226,26 @@ final class FormBridge {
 	);
 
 	/**
-	 * Boot frontend context script & Contact Form 7 attribution hooks.
+	 * Registered JS UI string groups (`group => [source strings]`) for the 0-SQL JS Dictionary Bridge (v1.4.0).
+	 *
+	 * @var array<string,array<int,string>>
+	 */
+	private static $jsGroups = array();
+
+	/**
+	 * Boot frontend context + 0-SQL JS dictionary bridge & Contact Form 7 attribution hooks.
 	 */
 	public static function boot(): void {
-		if ( ! Options::get( 'enabled', 1 ) || ! Options::get( 'cf7_attribution', 1 ) ) {
+		if ( ! Options::get( 'enabled', 1 ) ) {
 			return;
 		}
 
 		add_action( 'wp_head', array( __CLASS__, 'emitFrontendLangContext' ), 3 );
+
+		if ( ! Options::get( 'cf7_attribution', 1 ) ) {
+			return;
+		}
+
 		add_filter( 'wpcf7_form_hidden_fields', array( __CLASS__, 'injectHiddenLangFields' ) );
 		add_filter( 'wpcf7_display_message', array( __CLASS__, 'localizeCf7Message' ), 20, 2 );
 		add_filter( 'wpcf7_posted_data', array( __CLASS__, 'tagPostedData' ), 20 );
@@ -241,14 +253,153 @@ final class FormBridge {
 	}
 
 	/**
-	 * Output `window.EVOT_LANG` on frontend so lazy-loaded contact modals fetch `/<lang>/contact/` cleanly.
+	 * Register a named group of dynamic JS UI strings so EvolutionTranslate extracts (`ctx = 'js_ui'`),
+	 * translates via AI/API, and exposes them in `window.EVOT_DICT` with zero SQL queries.
+	 *
+	 * @param string            $group   Group key (e.g. `'inquiry-drawer'`, `'filters'`).
+	 * @param array<int,string> $strings Source-language UI strings (may include `{count}` placeholders).
 	 */
-	public static function emitFrontendLangContext(): void {
-		if ( is_admin() ) {
-			return;
+	public static function registerJsStrings( string $group, array $strings ): void {
+		$gKey = sanitize_key( $group );
+		if ( '' === $gKey ) {
+			$gKey = 'default';
 		}
-		$lang    = Router::currentLang();
-		$isTrans = Router::isTranslatedRequest();
+		if ( ! isset( self::$jsGroups[ $gKey ] ) ) {
+			self::$jsGroups[ $gKey ] = array();
+		}
+		foreach ( $strings as $str ) {
+			if ( ! is_string( $str ) ) {
+				continue;
+			}
+			$clean = BundleStore::normalize( $str );
+			if ( '' !== $clean && ! in_array( $clean, self::$jsGroups[ $gKey ], true ) ) {
+				self::$jsGroups[ $gKey ][] = $clean;
+			}
+		}
+	}
+
+	/**
+	 * Reset in-memory JS string registrations (used by automated tests).
+	 */
+	public static function clearJsStrings(): void {
+		self::$jsGroups = array();
+	}
+
+	/**
+	 * Return all active registered JS UI string groups (merging `evot_register_js_strings()` + `evot_js_strings` filter).
+	 *
+	 * @return array<string,array<int,string>>
+	 */
+	public static function registeredJsGroups(): array {
+		$groups = self::$jsGroups;
+		if ( function_exists( 'apply_filters' ) ) {
+			$filtered = apply_filters( 'evot_js_strings', $groups );
+			if ( is_array( $filtered ) ) {
+				$groups = $filtered;
+			}
+		}
+		$clean = array();
+		foreach ( $groups as $gName => $list ) {
+			if ( ! is_array( $list ) ) {
+				continue;
+			}
+			$gKey = sanitize_key( (string) $gName );
+			if ( '' === $gKey ) {
+				$gKey = 'default';
+			}
+			$items = array();
+			foreach ( $list as $s ) {
+				if ( ! is_string( $s ) ) {
+					continue;
+				}
+				$n = BundleStore::normalize( $s );
+				if ( '' !== $n && ! in_array( $n, $items, true ) ) {
+					$items[] = $n;
+				}
+			}
+			if ( ! empty( $items ) ) {
+				$clean[ $gKey ] = $items;
+			}
+		}
+		return $clean;
+	}
+
+	/**
+	 * Flatten all distinct registered JS UI strings across all groups.
+	 *
+	 * @return array<int,string>
+	 */
+	public static function allRegisteredStrings(): array {
+		$out  = array();
+		$seen = array();
+		foreach ( self::registeredJsGroups() as $items ) {
+			foreach ( $items as $s ) {
+				if ( ! isset( $seen[ $s ] ) ) {
+					$seen[ $s ] = true;
+					$out[]      = $s;
+				}
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * O(1) compiled-snapshot string lookup for PHP templates, `wp_localize_script()`, and `evot_t()`.
+	 */
+	public static function translateText( string $text, string $lang = '' ): string {
+		$norm = BundleStore::normalize( $text );
+		if ( '' === $norm ) {
+			return $text;
+		}
+		$target = '' !== trim( $lang ) ? sanitize_key( $lang ) : Router::currentLang();
+		if ( '' === $target || $target === Router::sourceLang() ) {
+			return $text;
+		}
+		$postId = ( ! is_admin() && function_exists( 'is_singular' ) && is_singular() && function_exists( 'get_queried_object_id' ) )
+			? (int) get_queried_object_id()
+			: 0;
+		$map  = BundleStore::loadRenderMap( $target, $postId );
+		$hash = sha1( $norm );
+		if ( isset( $map[ $hash ] ) && '' !== trim( (string) $map[ $hash ] ) ) {
+			return (string) $map[ $hash ];
+		}
+		return $text;
+	}
+
+	/**
+	 * Build lightweight `[source => translated]` dictionary strictly for the currently registered JS strings on `$lang` (0 SQL).
+	 *
+	 * @return array<string,string>
+	 */
+	public static function buildJsDictForLang( string $lang ): array {
+		$lang = sanitize_key( $lang );
+		if ( '' === $lang || $lang === Router::sourceLang() ) {
+			return array();
+		}
+		$strings = self::allRegisteredStrings();
+		if ( empty( $strings ) ) {
+			return array();
+		}
+		$postId = ( ! is_admin() && function_exists( 'is_singular' ) && is_singular() && function_exists( 'get_queried_object_id' ) )
+			? (int) get_queried_object_id()
+			: 0;
+		$map  = BundleStore::loadRenderMap( $lang, $postId );
+		$dict = array();
+		foreach ( $strings as $src ) {
+			$h = sha1( $src );
+			if ( isset( $map[ $h ] ) && '' !== trim( (string) $map[ $h ] ) ) {
+				$dict[ $src ] = (string) $map[ $h ];
+			}
+		}
+		return $dict;
+	}
+
+	/**
+	 * Build XSS-safe `<script id="evot-lang-ctx">` tag containing `window.EVOT_LANG`, `window.EVOT_DICT`, and `window.EVOT_T()`.
+	 */
+	public static function renderFrontendLangContextHtml( ?string $overrideLang = null ): string {
+		$lang    = ( null !== $overrideLang && '' !== trim( $overrideLang ) ) ? sanitize_key( $overrideLang ) : Router::currentLang();
+		$isTrans = ( '' !== $lang && $lang !== Router::sourceLang() );
 		$prefix  = $isTrans ? '/' . $lang : '';
 		$payload = array(
 			'code'       => $lang,
@@ -257,7 +408,25 @@ final class FormBridge {
 			'rtl'        => Languages::isRtl( $lang ),
 			'contactUrl' => Router::urlForLang( home_url( '/contact/' ), $lang ),
 		);
-		echo '<script id="evot-lang-ctx" data-ec-keep="1">window.EVOT_LANG=' . wp_json_encode( $payload, JSON_UNESCAPED_SLASHES ) . ';</script>' . "\n";
+		$dict    = $isTrans ? self::buildJsDictForLang( $lang ) : array();
+		$flags   = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE;
+		$langJs  = (string) wp_json_encode( $payload, $flags );
+		$dictJs  = empty( $dict ) ? '{}' : (string) wp_json_encode( $dict, $flags );
+
+		// Zero bare `&&` inside inline script (strictly nested `if`s for WordPress entity hygiene).
+		$helperJs = 'window.EVOT_T=function(s,v){var d=window.EVOT_DICT||{};var t=Object.prototype.hasOwnProperty.call(d,s)?d[s]:String(s==null?"":s);if(v){if(typeof v==="object"){t=t.replace(/\{([a-zA-Z0-9_]+)\}/g,function(m,k){return Object.prototype.hasOwnProperty.call(v,k)?String(v[k]):m;});}}return t;};';
+
+		return '<script id="evot-lang-ctx" data-ec-keep="1">window.EVOT_LANG=' . $langJs . ';window.EVOT_DICT=' . $dictJs . ';' . $helperJs . '</script>' . "\n";
+	}
+
+	/**
+	 * Output `window.EVOT_LANG`, `window.EVOT_DICT`, and `window.EVOT_T()` in `<head>` (0 SQL, XSS-safe JSON).
+	 */
+	public static function emitFrontendLangContext(): void {
+		if ( is_admin() ) {
+			return;
+		}
+		echo self::renderFrontendLangContextHtml(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
 	}
 
 	/**

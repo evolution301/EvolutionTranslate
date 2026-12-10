@@ -16,7 +16,10 @@ defined( 'ABSPATH' ) || exit;
 
 final class QueueWorker {
 
-	const CRON_HOOK = 'evot_queue_cron_tick';
+	const CRON_HOOK        = 'evot_queue_cron_tick';
+	const THEME_CHECK_HOOK = 'evot_theme_fingerprint_check';
+	const THEME_FP_OPT     = 'evot_theme_fingerprint';
+	const THEME_THROTTLE   = 'evot_theme_fp_throttle';
 
 	/**
 	 * Per-request memoized pending distinct-post count for Admin Bar.
@@ -26,7 +29,7 @@ final class QueueWorker {
 	private static $pendingPostCountCache = null;
 
 	/**
-	 * Register post save listener, lifecycle cleanup hooks & background cron schedule.
+	 * Register post save listener, lifecycle cleanup hooks, theme template watcher & background cron schedule.
 	 */
 	public static function boot(): void {
 		add_filter( 'cron_schedules', array( __CLASS__, 'addCronInterval' ) );
@@ -35,6 +38,7 @@ final class QueueWorker {
 		add_action( 'wp_trash_post', array( __CLASS__, 'purgePostFromQueue' ), 20, 1 );
 		add_action( 'before_delete_post', array( __CLASS__, 'purgePostFromQueue' ), 20, 1 );
 		add_action( self::CRON_HOOK, array( __CLASS__, 'cronTick' ) );
+		add_action( self::THEME_CHECK_HOOK, array( __CLASS__, 'checkThemeFingerprint' ) );
 	}
 
 	/**
@@ -63,13 +67,185 @@ final class QueueWorker {
 		if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_schedule_event' ) && ! wp_next_scheduled( self::CRON_HOOK ) ) {
 			wp_schedule_event( time() + 60, 'evot_two_min', self::CRON_HOOK );
 		}
+		if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_schedule_event' ) && ! wp_next_scheduled( self::THEME_CHECK_HOOK ) ) {
+			wp_schedule_event( time() + 1800, 'daily', self::THEME_CHECK_HOOK );
+		}
 	}
 
 	/**
 	 * Unschedule recurring cron event.
 	 */
 	public static function unscheduleCron(): void {
-		wp_clear_scheduled_hook( self::CRON_HOOK );
+		foreach ( array( self::CRON_HOOK, self::THEME_CHECK_HOOK ) as $hook ) {
+			if ( function_exists( 'wp_clear_scheduled_hook' ) ) {
+				wp_clear_scheduled_hook( $hook );
+				continue;
+			}
+			if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_unschedule_event' ) ) {
+				$ts = wp_next_scheduled( $hook );
+				while ( $ts ) {
+					wp_unschedule_event( $ts, $hook );
+					$ts = wp_next_scheduled( $hook );
+				}
+			}
+		}
+	}
+
+	/**
+	 * Compute ultra-fast (<5ms) mtime+size SHA-1 fingerprint of active theme & child theme key PHP templates.
+	 *
+	 * @param array<int,string> $dirs Optional explicit directories (for unit tests).
+	 * @return array{hash:string,files:int}
+	 */
+	public static function computeThemeFingerprint( array $dirs = array() ): array {
+		if ( empty( $dirs ) ) {
+			if ( function_exists( 'get_stylesheet_directory' ) ) {
+				$dirs[] = (string) get_stylesheet_directory();
+			}
+			if ( function_exists( 'get_template_directory' ) ) {
+				$tpl = (string) get_template_directory();
+				if ( '' !== $tpl && ! in_array( $tpl, $dirs, true ) ) {
+					$dirs[] = $tpl;
+				}
+			}
+		}
+
+		$entries = array();
+		foreach ( $dirs as $dir ) {
+			$dir = rtrim( str_replace( '\\', '/', (string) $dir ), '/' );
+			if ( '' === $dir || ! is_dir( $dir ) ) {
+				continue;
+			}
+			$topFiles = @glob( $dir . '/*.php' );
+			foreach ( (array) $topFiles as $f ) {
+				$base = strtolower( basename( (string) $f ) );
+				if ( 1 === preg_match( '/^(?:header|footer|front-page|home|index|page|single|archive|functions|sidebar|search|404)/', $base ) ) {
+					$entries[ $f ] = @filemtime( $f ) . ':' . @filesize( $f );
+				}
+			}
+			foreach ( array( 'inc', 'template-parts', 'templates', 'parts' ) as $sub ) {
+				$subDir = $dir . '/' . $sub;
+				if ( ! is_dir( $subDir ) ) {
+					continue;
+				}
+				try {
+					$it = new \RecursiveIteratorIterator(
+						new \RecursiveDirectoryIterator( $subDir, \RecursiveDirectoryIterator::SKIP_DOTS )
+					);
+					foreach ( $it as $fi ) {
+						if ( count( $entries ) >= 150 ) {
+							break 2;
+						}
+						if ( $fi->isFile() && 'php' === strtolower( (string) $fi->getExtension() ) ) {
+							$p             = str_replace( '\\', '/', (string) $fi->getPathname() );
+							$entries[ $p ] = $fi->getMTime() . ':' . $fi->getSize();
+						}
+					}
+				} catch ( \Throwable $e ) {
+					// Fail-open on unreadable subdirectory.
+				}
+			}
+		}
+
+		ksort( $entries );
+		$parts = array();
+		foreach ( $entries as $path => $sig ) {
+			$parts[] = $path . '|' . $sig;
+		}
+		return array(
+			'hash'  => sha1( implode( "\n", $parts ) ),
+			'files' => count( $entries ),
+		);
+	}
+
+	/**
+	 * Detect PHP theme template edits (new buttons/H1s in `single-*.php`, `page-*.php`, `header.php`, etc.)
+	 * and enqueue Homepage + 1 representative URL per active CPT/Page/Post with `reason = 'theme_changed'`.
+	 *
+	 * @param bool              $force Bypass 15-min throttle when true.
+	 * @param array<int,string> $dirs  Optional explicit theme directories (for unit tests).
+	 * @return array<string,mixed>
+	 */
+	public static function checkThemeFingerprint( bool $force = false, array $dirs = array() ): array {
+		if ( ! Options::get( 'auto_translate_posts', 1 ) || empty( Options::targetLangs() ) ) {
+			return array( 'checked' => false, 'changed' => false, 'enqueued' => 0 );
+		}
+		if ( ! $force && function_exists( 'get_transient' ) && get_transient( self::THEME_THROTTLE ) ) {
+			return array( 'checked' => false, 'changed' => false, 'enqueued' => 0 );
+		}
+		if ( function_exists( 'set_transient' ) ) {
+			set_transient( self::THEME_THROTTLE, 1, 900 );
+		}
+
+		$fp   = self::computeThemeFingerprint( $dirs );
+		$prev = (string) get_option( self::THEME_FP_OPT, '' );
+		if ( '' === $prev ) {
+			update_option( self::THEME_FP_OPT, $fp['hash'], false );
+			return array(
+				'checked'  => true,
+				'baseline' => true,
+				'changed'  => false,
+				'files'    => $fp['files'],
+				'enqueued' => 0,
+			);
+		}
+		if ( hash_equals( $prev, $fp['hash'] ) ) {
+			return array(
+				'checked'  => true,
+				'changed'  => false,
+				'files'    => $fp['files'],
+				'enqueued' => 0,
+			);
+		}
+
+		update_option( self::THEME_FP_OPT, $fp['hash'], false );
+
+		$repIds  = array();
+		$frontId = (int) get_option( 'page_on_front', 0 );
+		if ( $frontId > 0 ) {
+			$repIds[ $frontId ] = true;
+		}
+		if ( function_exists( 'get_posts' ) ) {
+			$types = function_exists( 'get_post_types' )
+				? array_values( array_diff( (array) get_post_types( array( 'public' => true ), 'names' ), array( 'attachment' ) ) )
+				: array( 'page', 'post' );
+			foreach ( $types as $pt ) {
+				$ids = get_posts(
+					array(
+						'post_type'      => sanitize_key( (string) $pt ),
+						'post_status'    => 'publish',
+						'posts_per_page' => 1,
+						'fields'         => 'ids',
+						'no_found_rows'  => true,
+						'orderby'        => 'modified',
+						'order'          => 'DESC',
+					)
+				);
+				if ( ! empty( $ids ) && (int) $ids[0] > 0 ) {
+					$repIds[ (int) $ids[0] ] = true;
+				}
+			}
+		}
+
+		$enqueued = 0;
+		$pidList  = array_keys( $repIds );
+		foreach ( $pidList as $pid ) {
+			$enqueued += self::enqueuePost( (int) $pid, array(), 'theme_changed', $fp['hash'] );
+		}
+		if ( $enqueued > 0 ) {
+			self::scheduleCron();
+			if ( class_exists( __NAMESPACE__ . '\\Notifier' ) && ! empty( $pidList ) ) {
+				Notifier::onContentQueued( (int) $pidList[0], 'theme_changed' );
+			}
+		}
+
+		return array(
+			'checked'  => true,
+			'changed'  => true,
+			'files'    => $fp['files'],
+			'post_ids' => $pidList,
+			'enqueued' => $enqueued,
+		);
 	}
 
 	/**
@@ -794,6 +970,9 @@ final class QueueWorker {
 			$remExhausted = (int) ( $remSummary['exhausted_failed'] ?? 0 );
 			if ( 0 === $remPosts && class_exists( __NAMESPACE__ . '\\Notifier' ) ) {
 				Notifier::onQueueDrained();
+			}
+			if ( 0 === $remPosts && class_exists( __NAMESPACE__ . '\\UpgradeAuditor' ) ) {
+				UpgradeAuditor::markAutoRepairedIfClean();
 			}
 
 			return array(

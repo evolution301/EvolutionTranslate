@@ -1,6 +1,6 @@
 <?php
 /**
- * Self-contained portable unit & pipeline test suite for EvolutionTranslate v1.2.0.
+ * Self-contained portable unit & pipeline test suite for EvolutionTranslate v1.4.0.
  * Runs in pure PHP 7.4+ without requiring a live MySQL instance (for CI & pre-packaging gates).
  */
 
@@ -8,7 +8,7 @@ declare(strict_types=1);
 
 define( 'ABSPATH', __DIR__ . '/' );
 define( 'WP_CONTENT_DIR', sys_get_temp_dir() . '/evot_test_wp_content_' . getmypid() );
-define( 'EVOT_VERSION', '1.2.0' );
+define( 'EVOT_VERSION', '1.4.0' );
 define( 'EVOT_FILE', dirname( __DIR__ ) . '/evolution-translate.php' );
 define( 'EVOT_DIR', dirname( __DIR__ ) . '/' );
 define( 'EVOT_CACHE_DIR', WP_CONTENT_DIR . '/cache/evolution-translate/' );
@@ -1854,7 +1854,7 @@ $adminSrcV120 = (string) file_get_contents( EVOT_DIR . 'includes/Admin.php' );
 $jsSrcV120    = (string) file_get_contents( EVOT_DIR . 'includes/Assets/admin.js' );
 evot_assert( false !== strpos( $adminSrcV120, 'data-preset="custom"' ), 'P1-6 Admin Tab 5 includes custom OpenAI-compatible endpoint preset button' );
 evot_assert( false !== strpos( $jsSrcV120, "{ limit: 1 }" ) && false !== strpos( $jsSrcV120, "pIn.value = 'custom'" ), 'P1-4 & P1-6 admin.js uses limit:1 loop and auto-switches preset to custom on non-official URL' );
-evot_assert( 0 === strpos( $jsSrcV120, '/* EvolutionTranslate v1.2.0' ), 'P2 admin.js header updated to v1.2.0' );
+evot_assert( 0 === strpos( $jsSrcV120, '/* EvolutionTranslate v' . EVOT_VERSION ), 'admin.js header matches EVOT_VERSION (' . EVOT_VERSION . ')' );
 
 // =========================================================================
 // Test 28: Adversarial Hardening Regressions (Octal/Hex SSRF, Array-of-Objects JSON,
@@ -2063,6 +2063,304 @@ $GLOBALS['_evot_mock_options']['blogname']    = "Evil\r\nBcc: attacker@evil.test
 $lastSubj = (string) ( end( $GLOBALS['_evot_mock_mails'] )['subject'] ?? '' );
 evot_assert( false === strpos( $lastSubj, "\r" ) && false === strpos( $lastSubj, "\n" ), 'v1.3.0 Notifier strips CR/LF from email subjects' );
 unset( $GLOBALS['_evot_mock_options']['blogname'] );
+
+// =========================================================================
+// Test 30: v1.4.0 Module 1 — Safe `data-*` attribute whitelist, `data-evot-url` prefixing, and `<template data-evot-translate="1">`.
+// =========================================================================
+\EvolutionTranslate\Options::patch( array( 'extra_translatable_attrs' => array() ) );
+$htmlV140 = '<!doctype html><html><body>'
+	. '<div class="card" data-id="prod-99" data-slug="modular-sofa-m205" data-sku="M2059" data-json=\'{"key":"Direct factory value"}\' '
+	. 'data-desc="Unopted generic description text" '
+	. 'data-evot-title="Italian Modular Sofa" '
+	. 'data-evot-desc="Crafted for luxury hospitality suites" '
+	. 'data-evot-url="/products/sofa-m205/" '
+	. 'data-evot-href="https://example.com/contact/">'
+	. '<a href="/showroom/" data-evot-url="/about/" data-evot-no-rewrite="1">Raw Link</a>'
+	. '</div>'
+	. '<template id="tpl-raw"><p>Internal raw template string untouched</p></template>'
+	. '<template id="tpl-drawer" data-evot-translate="1"><div class="drawer"><h3>Your Inquiry Bag</h3><p>Add <strong>custom models</strong> to request a quote.</p></div></template>'
+	. '</body></html>';
+
+$segsV140   = \EvolutionTranslate\DomExtractor::scanHtmlSegments( $htmlV140 );
+$srcTexts14 = array_column( $segsV140, 'source' );
+evot_assert( in_array( 'Italian Modular Sofa', $srcTexts14, true ), 'v1.4.0 extracts explicit data-evot-title by default' );
+evot_assert( in_array( 'Crafted for luxury hospitality suites', $srcTexts14, true ), 'v1.4.0 extracts explicit data-evot-desc by default' );
+evot_assert( ! in_array( 'Unopted generic description text', $srcTexts14, true ), 'v1.4.0 does NOT extract unopted generic data-desc by default' );
+evot_assert( ! in_array( 'prod-99', $srcTexts14, true ) && ! in_array( 'modular-sofa-m205', $srcTexts14, true ) && ! in_array( '{"key":"Direct factory value"}', $srcTexts14, true ), 'v1.4.0 preserves business data-id/data-slug/data-sku/data-json 100% verbatim' );
+evot_assert( ! in_array( 'Internal raw template string untouched', $srcTexts14, true ), 'v1.4.0 skips standard <template> without data-evot-translate' );
+evot_assert( in_array( 'Your Inquiry Bag', $srcTexts14, true ), 'v1.4.0 extracts text inside <template data-evot-translate="1">' );
+evot_assert( in_array( 'Add <b1>custom models</b1> to request a quote.', $srcTexts14, true ), 'v1.4.0 extracts compound <b1> block inside <template data-evot-translate="1">' );
+
+$frSnapDir14 = EVOT_CACHE_DIR . 'fr/';
+wp_mkdir_p( $frSnapDir14 );
+$mapFr14 = array(
+	sha1( 'Italian Modular Sofa' )                           => 'Canapé modulaire italien',
+	sha1( 'Crafted for luxury hospitality suites' )          => 'Conçu pour les suites hôtelières de luxe',
+	sha1( 'Your Inquiry Bag' )                               => 'Votre panier de demande',
+	sha1( 'Add <b1>custom models</b1> to request a quote.' ) => 'Ajoutez des <b1>modèles sur mesure</b1> pour demander un devis.',
+	sha1( 'Unopted generic description text' )               => 'Texte générique opt-in',
+);
+file_put_contents( $frSnapDir14 . 'global.php', "<?php\ndefined( 'ABSPATH' ) || exit;\nreturn " . var_export( $mapFr14, true ) . ";\n" );
+$outFr14 = \EvolutionTranslate\DomExtractor::renderTranslatedPage( $htmlV140, 'fr', 0 );
+evot_assert( false !== strpos( $outFr14, 'data-evot-title="Canapé modulaire italien"' ), 'v1.4.0 translates data-evot-title in rendered HTML' );
+evot_assert( false !== strpos( $outFr14, 'data-evot-desc="Conçu pour les suites hôtelières de luxe"' ), 'v1.4.0 translates data-evot-desc in rendered HTML' );
+evot_assert( false !== strpos( $outFr14, 'data-id="prod-99"' ) && false !== strpos( $outFr14, 'data-slug="modular-sofa-m205"' ) && false !== strpos( $outFr14, 'data-sku="M2059"' ), 'v1.4.0 keeps technical data-id/data-slug/data-sku untouched' );
+evot_assert( false !== strpos( $outFr14, 'data-desc="Unopted generic description text"' ), 'v1.4.0 leaves unopted data-desc untouched when opt-in is off' );
+evot_assert( false !== strpos( $outFr14, 'data-evot-url="https://example.com/fr/products/sofa-m205/"' ) && false !== strpos( $outFr14, 'data-evot-href="https://example.com/fr/contact/"' ), 'v1.4.0 rewrites data-evot-url and data-evot-href with active /fr/ language prefix' );
+evot_assert( false !== strpos( $outFr14, 'data-evot-url="/about/" data-evot-no-rewrite="1"' ), 'v1.4.0 honors data-evot-no-rewrite on URL attributes' );
+evot_assert( false !== strpos( $outFr14, '<template id="tpl-raw"><p>Internal raw template string untouched</p></template>' ), 'v1.4.0 keeps plain <template> 100% untouched' );
+evot_assert( false !== strpos( $outFr14, '<h3>Votre panier de demande</h3>' ) && false !== strpos( $outFr14, 'Ajoutez des <strong>modèles sur mesure</strong> pour demander un devis.' ), 'v1.4.0 translates <template data-evot-translate="1"> server-side including <b1> blocks' );
+
+// Opt-in generic attribute (`data-desc`) works when explicitly enabled, while forbidden attrs (`data-id`, `data-json`) remain rejected.
+$sanOptAttrs = \EvolutionTranslate\Options::sanitize( array( 'extra_translatable_attrs' => array( 'data-desc', 'data-id', 'data-json', 'data-tooltip' ) ) );
+evot_assert( array( 'data-desc', 'data-tooltip' ) === $sanOptAttrs['extra_translatable_attrs'], 'v1.4.0 Options::sanitize allows only safe opt-in extra_translatable_attrs and blocks data-id/data-json' );
+\EvolutionTranslate\Options::patch( array( 'extra_translatable_attrs' => array( 'data-desc' ) ) );
+$outFrOptIn = \EvolutionTranslate\DomExtractor::renderTranslatedPage( $htmlV140, 'fr', 0 );
+evot_assert( false !== strpos( $outFrOptIn, 'data-desc="Texte générique opt-in"' ), 'v1.4.0 translates opted-in data-desc when enabled by administrator' );
+\EvolutionTranslate\Options::patch( array( 'extra_translatable_attrs' => array() ) );
+
+// =========================================================================
+// Test 31: v1.4.0 Module 2 — 0-SQL JS Dictionary Bridge (`window.EVOT_DICT` / `window.EVOT_T`) + XSS escape.
+// =========================================================================
+\EvolutionTranslate\FormBridge::clearJsStrings();
+\EvolutionTranslate\FormBridge::registerJsStrings(
+	'inquiry-drawer',
+	array(
+		'Selected {count} items',
+		'Close </script><img src=x onerror=alert("xss")> \'quote\'',
+		'Chinese/Arabic test 中文',
+	)
+);
+$jsGroups = \EvolutionTranslate\FormBridge::registeredJsGroups();
+evot_assert( isset( $jsGroups['inquiry-drawer'] ) && 3 === count( $jsGroups['inquiry-drawer'] ), 'v1.4.0 registerJsStrings stores deduplicated JS UI string groups' );
+
+$arSnapDir = EVOT_CACHE_DIR . 'ar/';
+wp_mkdir_p( $arSnapDir );
+$arJsDict = array(
+	sha1( 'Selected {count} items' )                                      => 'تم اختيار {count} منتجات',
+	sha1( 'Close </script><img src=x onerror=alert("xss")> \'quote\'' )   => 'إغلاق </script><img src=x onerror=alert("xss")> \'اختبار\'',
+	sha1( 'Chinese/Arabic test 中文' )                                      => 'اختبار عربي وصيني 中文',
+);
+file_put_contents( $arSnapDir . 'global.php', "<?php\ndefined( 'ABSPATH' ) || exit;\nreturn " . var_export( $arJsDict, true ) . ";\n" );
+evot_assert( 'تم اختيار {count} منتجات' === \EvolutionTranslate\FormBridge::translateText( 'Selected {count} items', 'ar' ), 'v1.4.0 FormBridge::translateText (evot_t) resolves O(1) snapshot translation' );
+
+$headJsHtml = \EvolutionTranslate\FormBridge::renderFrontendLangContextHtml( 'ar' );
+evot_assert( false !== strpos( $headJsHtml, 'window.EVOT_DICT=' ) && false !== strpos( $headJsHtml, 'window.EVOT_T=function' ), 'v1.4.0 emits window.EVOT_DICT and window.EVOT_T helper in <head>' );
+evot_assert( false !== strpos( $headJsHtml, 'تم اختيار {count} منتجات' ) && false !== strpos( $headJsHtml, 'اختبار عربي وصيني 中文' ), 'v1.4.0 preserves Arabic and CJK Unicode cleanly in EVOT_DICT' );
+// Strip outer `<script ...>` and final `</script>` wrapper to assert ZERO unescaped `</script>` or raw quotes can break out!
+$innerJs = (string) preg_replace( '#^<script\b[^>]*>|</script>\s*$#i', '', trim( $headJsHtml ) );
+evot_assert( false === stripos( $innerJs, '</script>' ) && false === strpos( $innerJs, '<img' ), 'v1.4.0 EVOT_DICT strictly escapes </script> and HTML tags (JSON_HEX_TAG/QUOT/APOS/AMP XSS protection)' );
+evot_assert( false === strpos( $innerJs, '&&' ), 'v1.4.0 inline EVOT_T script contains zero bare && operators' );
+
+// Verify `DomExtractor::extractBundle()` merges registered `js_ui` strings on homepage bundle (post_id=0).
+$homeBundleJs = \EvolutionTranslate\DomExtractor::extractBundle( 0, 'https://example.com/', array( 'ar' ), '<html><body><h1>Welcome</h1></body></html>' );
+$jsCtxFound   = false;
+foreach ( (array) ( $homeBundleJs['segments'] ?? array() ) as $seg ) {
+	if ( 'js_ui' === ( $seg['ctx'] ?? '' ) && 'Selected {count} items' === ( $seg['source'] ?? '' ) ) {
+		$jsCtxFound = true;
+		break;
+	}
+}
+evot_assert( $jsCtxFound, 'v1.4.0 extractBundle merges registered JS UI strings as ctx=js_ui' );
+\EvolutionTranslate\FormBridge::clearJsStrings();
+
+// =========================================================================
+// Test 32: v1.4.0 Module 3 — Theme template fingerprint change detection.
+// =========================================================================
+$tmpThemeDir = WP_CONTENT_DIR . '/mock-child-theme';
+wp_mkdir_p( $tmpThemeDir . '/inc' );
+file_put_contents( $tmpThemeDir . '/single-product.php', "<?php echo 'Initial CTA';\n" );
+file_put_contents( $tmpThemeDir . '/inc/helpers.php', "<?php // helper\n" );
+
+$mockDbV14 = new class {
+	public $prefix   = 'wp_';
+	public $posts    = 'wp_posts';
+	public $queue    = array();
+	private $nextId  = 1;
+	public function prepare( string $q, ...$a ): array { return array( 'sql' => $q, 'args' => $a ); }
+	public function get_results( $q, $output = ARRAY_A ): array { return array(); }
+	public function get_var( $q ) {
+		$sql  = is_array( $q ) ? $q['sql'] : (string) $q;
+		$args = is_array( $q ) ? $q['args'] : array();
+		if ( false !== strpos( $sql, 'SELECT id FROM' ) && count( $args ) >= 2 ) {
+			foreach ( $this->queue as $r ) {
+				if ( (int) $r['post_id'] === (int) $args[0] && (string) $r['lang'] === (string) $args[1] ) {
+					return (int) $r['id'];
+				}
+			}
+		}
+		return null;
+	}
+	public function insert( string $t, array $d ): int {
+		$d['id']       = $this->nextId++;
+		$this->queue[] = $d;
+		return 1;
+	}
+	public function update( string $t, array $d, array $w ): int {
+		foreach ( $this->queue as &$r ) {
+			if ( isset( $w['id'] ) && (int) $r['id'] === (int) $w['id'] ) {
+				$r = array_merge( $r, $d );
+				return 1;
+			}
+		}
+		return 0;
+	}
+};
+$GLOBALS['wpdb'] = $mockDbV14;
+$GLOBALS['_evot_mock_options']['page_on_front'] = 10;
+delete_transient( \EvolutionTranslate\QueueWorker::THEME_THROTTLE );
+unset( $GLOBALS['_evot_mock_options'][ \EvolutionTranslate\QueueWorker::THEME_FP_OPT ] );
+\EvolutionTranslate\Options::patch( array( 'auto_translate_posts' => 1, 'target_langs' => array( 'es', 'ar' ) ) );
+
+$fp1 = \EvolutionTranslate\QueueWorker::checkThemeFingerprint( true, array( $tmpThemeDir ) );
+evot_assert( true === ( $fp1['baseline'] ?? false ) && false === $fp1['changed'] && 0 === $fp1['enqueued'], 'v1.4.0 first theme fingerprint run records baseline without flooding queue' );
+
+// Modify template size -> triggers `theme_changed` enqueue!
+file_put_contents( $tmpThemeDir . '/single-product.php', "<?php echo 'Initial CTA'; echo '<button>Download 2026 CAD File</button>';\n" );
+$fp2 = \EvolutionTranslate\QueueWorker::checkThemeFingerprint( true, array( $tmpThemeDir ) );
+evot_assert( true === $fp2['changed'] && $fp2['enqueued'] >= 2, 'v1.4.0 modified theme PHP template triggers theme_changed enqueue' );
+evot_assert( 'theme_changed' === ( $mockDbV14->queue[0]['reason'] ?? '' ), 'v1.4.0 theme change queue rows carry reason=theme_changed' );
+
+// =========================================================================
+// Test 33: v1.4.0 Module 4 & 5 — UpgradeAuditor async scheduling, chunking, lock, dedup email, Class A vs B, REST/CLI.
+// =========================================================================
+$GLOBALS['_evot_mock_cron'] = array();
+if ( ! function_exists( 'wp_schedule_single_event' ) ) {
+	function wp_schedule_single_event( int $ts, string $hook ): bool {
+		$GLOBALS['_evot_mock_cron'][] = array( 'ts' => $ts, 'hook' => $hook );
+		return true;
+	}
+}
+if ( ! function_exists( 'wp_next_scheduled' ) ) {
+	function wp_next_scheduled( string $hook ) {
+		foreach ( $GLOBALS['_evot_mock_cron'] as $ev ) {
+			if ( $ev['hook'] === $hook ) {
+				return $ev['ts'];
+			}
+		}
+		return false;
+	}
+}
+if ( ! function_exists( 'wp_clear_scheduled_hook' ) ) {
+	function wp_clear_scheduled_hook( string $hook ): int {
+		$before = count( $GLOBALS['_evot_mock_cron'] );
+		$GLOBALS['_evot_mock_cron'] = array_values(
+			array_filter(
+				$GLOBALS['_evot_mock_cron'],
+				static function ( array $ev ) use ( $hook ): bool {
+					return $ev['hook'] !== $hook;
+				}
+			)
+		);
+		return $before - count( $GLOBALS['_evot_mock_cron'] );
+	}
+}
+
+require_once EVOT_DIR . 'includes/UpgradeAuditor.php';
+
+// 33a. Fresh install (empty $fromVersion) MUST NOT trigger upgrade audit.
+unset( $GLOBALS['_evot_mock_options'][ \EvolutionTranslate\UpgradeAuditor::STATE_OPT ] );
+$freshTrig = \EvolutionTranslate\UpgradeAuditor::maybeScheduleOnUpgrade( '', '1.4.0' );
+evot_assert( false === $freshTrig && empty( $GLOBALS['_evot_mock_cron'] ), 'v1.4.0 UpgradeAuditor does NOT trigger on fresh installs' );
+
+// 33b. Real upgrade 1.3.0 -> 1.4.0 schedules async +10s tick without running scan in boot().
+$upgTrig = \EvolutionTranslate\UpgradeAuditor::maybeScheduleOnUpgrade( '1.3.0', '1.4.0' );
+$stInit  = \EvolutionTranslate\UpgradeAuditor::getState();
+evot_assert( true === $upgTrig && 'running' === $stInit['status'] && 0 === (int) $stInit['scanned'], 'v1.4.0 upgrade schedules async audit state without blocking boot()' );
+evot_assert( false !== wp_next_scheduled( \EvolutionTranslate\UpgradeAuditor::TICK_HOOK ), 'v1.4.0 upgrade registers evot_upgrade_audit_tick single cron event' );
+
+// 33c. Chunked execution (10 targets -> tick 1 scans exactly 8, lock prevents re-entry, tick 2 finishes & sends 1 dedup email).
+$stInit['queue_ids']     = array( 101, 102, 103, 104, 105, 106, 107, 108, 109, 110 );
+$stInit['total_targets'] = 10;
+update_option( \EvolutionTranslate\UpgradeAuditor::STATE_OPT, $stInit, false );
+$mockDbV14->queue            = array();
+$GLOBALS['_evot_mock_mails'] = array();
+$GLOBALS['_evot_mock_options']['admin_email'] = 'owner@example.com';
+
+// Concurrency lock test: active transient blocks re-entry cleanly.
+set_transient( \EvolutionTranslate\UpgradeAuditor::LOCK_KEY, 1, 60 );
+$lockedSt = \EvolutionTranslate\UpgradeAuditor::runTick(
+	static function ( int $pid, string $url ): string {
+		return '<html><body><h1>Should Not Scan While Locked</h1></body></html>';
+	}
+);
+evot_assert( 0 === (int) $lockedSt['scanned'], 'v1.4.0 UpgradeAuditor 60s transient lock prevents overlapping ticks' );
+delete_transient( \EvolutionTranslate\UpgradeAuditor::LOCK_KEY );
+
+$mockFetcher = static function ( int $pid, string $url ): string {
+	if ( 101 === $pid ) {
+		return '<html><body><h1>Brand New Button Added</h1><div data-desc="Handcrafted Italian modular sofa for luxury hotel lobbies">Card</div></body></html>';
+	}
+	return '<html><body><h1>New Untranslated Page ' . $pid . '</h1></body></html>';
+};
+
+// Tick 1: scans strictly 8 pages (`BATCH_SIZE`), schedules next tick, does NOT send email yet.
+wp_clear_scheduled_hook( \EvolutionTranslate\UpgradeAuditor::TICK_HOOK );
+$stTick1 = \EvolutionTranslate\UpgradeAuditor::runTick( $mockFetcher );
+evot_assert( 'running' === $stTick1['status'] && 8 === (int) $stTick1['scanned'] && 8 === (int) $stTick1['cursor'], 'v1.4.0 UpgradeAuditor tick 1 scans strictly BATCH_SIZE=8 pages' );
+evot_assert( false !== wp_next_scheduled( \EvolutionTranslate\UpgradeAuditor::TICK_HOOK ) && 0 === count( $GLOBALS['_evot_mock_mails'] ), 'v1.4.0 tick 1 schedules next chunk and waits for completion before emailing' );
+
+// Tick 2: finishes remaining 2 pages -> status=done, separates Class A (enqueued) & Class B (data-desc hint), sends 1 email!
+wp_clear_scheduled_hook( \EvolutionTranslate\UpgradeAuditor::TICK_HOOK );
+$stTick2 = \EvolutionTranslate\UpgradeAuditor::runTick( $mockFetcher );
+evot_assert( 'done' === $stTick2['status'] && 10 === (int) $stTick2['scanned'], 'v1.4.0 UpgradeAuditor tick 2 finishes all 10 pages cleanly' );
+evot_assert( 10 === (int) $stTick2['class_a_pages'] && (int) $stTick2['enqueued_jobs'] >= 20, 'v1.4.0 Class A missing pages are accurately counted and enqueued with upgrade_audit' );
+evot_assert( 'upgrade_audit' === ( $mockDbV14->queue[0]['reason'] ?? '' ), 'v1.4.0 UpgradeAuditor enqueues Class A items with reason=upgrade_audit' );
+evot_assert( 1 === (int) $stTick2['class_b_count'] && 'data-desc' === ( $stTick2['findings_b'][0]['attr'] ?? '' ), 'v1.4.0 Class B heuristic flags unwhitelisted English data-desc without modifying DOM' );
+evot_assert( 1 === count( $GLOBALS['_evot_mock_mails'] ) && '1.4.0' === (string) $stTick2['email_sent_version'], 'v1.4.0 sends exactly 1 immediate upgrade audit email and records email_sent_version' );
+$auditMailBody = (string) ( $GLOBALS['_evot_mock_mails'][0]['message'] ?? '' );
+$curApiSecret  = (string) \EvolutionTranslate\Options::get( 'api_key', '' );
+evot_assert( '' === $curApiSecret || false === strpos( $auditMailBody, $curApiSecret ), 'v1.4.0 upgrade audit email NEVER leaks plaintext X-EvolutionTranslate-Key' );
+
+// Duplicate email suppression for same version `1.4.0`.
+$stDup = \EvolutionTranslate\UpgradeAuditor::maybeScheduleOnUpgrade( '1.3.0', '1.4.0' );
+evot_assert( false === $stDup && 1 === count( $GLOBALS['_evot_mock_mails'] ), 'v1.4.0 same version upgrade does NOT re-trigger or duplicate email' );
+
+// Zero-missing silent pass: 0 Class A & 0 Class B -> sends 0 emails!
+$cleanSnapDirEs = EVOT_CACHE_DIR . 'es/';
+wp_mkdir_p( $cleanSnapDirEs );
+file_put_contents( $cleanSnapDirEs . 'global.php', "<?php\ndefined( 'ABSPATH' ) || exit;\nreturn " . var_export( array( sha1( 'All Clean Heading' ) => 'Encabezado Limpio' ), true ) . ";\n" );
+file_put_contents( $arSnapDir . 'global.php', "<?php\ndefined( 'ABSPATH' ) || exit;\nreturn " . var_export( array( sha1( 'All Clean Heading' ) => 'عنوان نظيف' ), true ) . ";\n" );
+$GLOBALS['_evot_mock_mails'] = array();
+update_option(
+	\EvolutionTranslate\UpgradeAuditor::STATE_OPT,
+	array(
+		'status'             => 'running',
+		'mode'               => 'upgrade',
+		'from_version'       => '1.3.9',
+		'to_version'         => '1.4.1',
+		'cursor'             => 0,
+		'total_targets'      => 1,
+		'scanned'            => 0,
+		'queue_ids'          => array( 201 ),
+		'class_a_pages'      => 0,
+		'class_a_dirty_segments' => 0,
+		'class_b_count'      => 0,
+		'enqueued_jobs'      => 0,
+		'findings_a'         => array(),
+		'findings_b'         => array(),
+		'email_sent_version' => '1.4.0',
+		'notify_on_complete' => true,
+		'started_at'         => time(),
+		'finished_at'        => 0,
+		'resolved_at'        => 0,
+	),
+	false
+);
+$stZero = \EvolutionTranslate\UpgradeAuditor::runTick(
+	static function ( int $pid, string $url ): string {
+		return '<html><body><h1>All Clean Heading</h1></body></html>';
+	}
+);
+evot_assert( 'done' === $stZero['status'] && 0 === (int) $stZero['class_a_pages'] && 0 === (int) $stZero['class_b_count'], 'v1.4.0 clean site completes with 0 Class A and 0 Class B findings' );
+evot_assert( 0 === count( $GLOBALS['_evot_mock_mails'] ), 'v1.4.0 sends ZERO email when 0 missing translations are found' );
+unset( $GLOBALS['wpdb'] );
+
+// 33d. Verify Module 5 REST endpoints & WP-CLI commands wiring.
+$restSrc14 = (string) file_get_contents( EVOT_DIR . 'includes/Rest.php' );
+evot_assert( false !== strpos( $restSrc14, "'/snapshots/rebuild'" ) && false !== strpos( $restSrc14, "'/audit/run'" ) && false !== strpos( $restSrc14, "'/audit/status'" ), 'v1.4.0 Rest registers /snapshots/rebuild, /audit/run, and /audit/status behind $auth' );
+$cliSrc14 = (string) file_get_contents( EVOT_DIR . 'includes/Cli.php' );
+evot_assert( false !== strpos( $cliSrc14, 'function rebuild_snapshots' ) && false !== strpos( $cliSrc14, 'function audit' ) && false !== strpos( $cliSrc14, "add_command( 'evot'" ), 'v1.4.0 Cli registers wp evot audit and wp evot rebuild-snapshots' );
 
 // Clean temporary test directory.
 $it = new RecursiveIteratorIterator(

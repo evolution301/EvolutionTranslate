@@ -15,6 +15,20 @@ final class Options {
 	const SNAPSHOT_OPT = 'evolution_translate_snapshot';
 
 	/**
+	 * Safe opt-in generic HTML attributes administrators may enable in Tab 4 (v1.4.0).
+	 * Explicitly excludes technical/business attributes like `data-id`, `data-slug`, `data-sku`, `data-json`.
+	 */
+	const OPTIONAL_EXTRA_ATTRS = array(
+		'data-title',
+		'data-desc',
+		'data-tooltip',
+		'data-caption',
+		'data-label',
+		'data-spec',
+		'title',
+	);
+
+	/**
 	 * Cached runtime options array.
 	 *
 	 * @var array<string,mixed>|null
@@ -65,8 +79,9 @@ final class Options {
 			'seo_hreflang'            => 1,
 			'seo_translate_meta'      => 1,
 			'seo_translate_jsonld'    => 1,
-			'seo_translate_alt'       => 1,
-			'sitemap_multilang'       => 1,
+			'seo_translate_alt'        => 1,
+			'extra_translatable_attrs' => array(),    // v1.4.0 opt-in generic attrs (empty by default to avoid breaking business data-*)
+			'sitemap_multilang'        => 1,
 			'sitemap_exclude_cpts'    => 'ps_item',
 			'llms_txt_multilang'      => 1,
 			'rtl_auto_fix'            => 1,
@@ -393,6 +408,21 @@ final class Options {
 		}
 		if ( isset( $in['remote_api_ip_allowlist'] ) ) {
 			$clean['remote_api_ip_allowlist'] = self::sanitizeIpAllowlist( (string) $in['remote_api_ip_allowlist'] );
+		}
+		if ( array_key_exists( 'extra_translatable_attrs', $in ) ) {
+			$rawAttrs = is_array( $in['extra_translatable_attrs'] )
+				? $in['extra_translatable_attrs']
+				: preg_split( '/[\s,]+/', (string) $in['extra_translatable_attrs'], -1, PREG_SPLIT_NO_EMPTY );
+			$aOut     = array();
+			foreach ( (array) $rawAttrs as $attr ) {
+				$k = strtolower( trim( (string) $attr ) );
+				if ( in_array( $k, self::OPTIONAL_EXTRA_ATTRS, true ) && ! in_array( $k, $aOut, true ) ) {
+					$aOut[] = $k;
+				}
+			}
+			$clean['extra_translatable_attrs'] = $aOut;
+		} elseif ( $isFormPost && isset( $in['_evot_tab_fields'] ) && is_array( $in['_evot_tab_fields'] ) && in_array( 'extra_translatable_attrs', $in['_evot_tab_fields'], true ) ) {
+			$clean['extra_translatable_attrs'] = array();
 		}
 
 		if ( empty( $clean['api_key'] ) || strlen( (string) $clean['api_key'] ) < 32 ) {
