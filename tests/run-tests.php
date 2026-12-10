@@ -1,6 +1,6 @@
 <?php
 /**
- * Self-contained portable unit & pipeline test suite for EvolutionTranslate v1.4.0.
+ * Self-contained portable unit & pipeline test suite for EvolutionTranslate v1.4.1.
  * Runs in pure PHP 7.4+ without requiring a live MySQL instance (for CI & pre-packaging gates).
  */
 
@@ -8,7 +8,7 @@ declare(strict_types=1);
 
 define( 'ABSPATH', __DIR__ . '/' );
 define( 'WP_CONTENT_DIR', sys_get_temp_dir() . '/evot_test_wp_content_' . getmypid() );
-define( 'EVOT_VERSION', '1.4.0' );
+define( 'EVOT_VERSION', '1.4.1' );
 define( 'EVOT_FILE', dirname( __DIR__ ) . '/evolution-translate.php' );
 define( 'EVOT_DIR', dirname( __DIR__ ) . '/' );
 define( 'EVOT_CACHE_DIR', WP_CONTENT_DIR . '/cache/evolution-translate/' );
@@ -2361,6 +2361,19 @@ $restSrc14 = (string) file_get_contents( EVOT_DIR . 'includes/Rest.php' );
 evot_assert( false !== strpos( $restSrc14, "'/snapshots/rebuild'" ) && false !== strpos( $restSrc14, "'/audit/run'" ) && false !== strpos( $restSrc14, "'/audit/status'" ), 'v1.4.0 Rest registers /snapshots/rebuild, /audit/run, and /audit/status behind $auth' );
 $cliSrc14 = (string) file_get_contents( EVOT_DIR . 'includes/Cli.php' );
 evot_assert( false !== strpos( $cliSrc14, 'function rebuild_snapshots' ) && false !== strpos( $cliSrc14, 'function audit' ) && false !== strpos( $cliSrc14, "add_command( 'evot'" ), 'v1.4.0 Cli registers wp evot audit and wp evot rebuild-snapshots' );
+
+// 33e. Verify Class-B heuristic ignores responsive image sizes & hidden frontend search index attrs while keeping real prose.
+$classBNoiseHtml = '<html><body>'
+	. '<img data-ari-sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 600px" '
+	. 'data-sizes="(max-width: 640px) 100vw, 50vw" '
+	. 'data-custom-sizes="(min-width: 1024px) 50vw, 100vw" '
+	. 'data-search="modular velvet sofa sectional living room furniture" '
+	. 'data-filter="hospitality contract hotel lobby seating" '
+	. 'data-keywords="italian leather sofa factory direct wholesale" '
+	. 'data-desc="Handcrafted modular sofa engineered for luxury hotels" />'
+	. '</body></html>';
+$classBFinds = \EvolutionTranslate\DomExtractor::detectSuspiciousDataAttrs( $classBNoiseHtml );
+evot_assert( 1 === count( $classBFinds ) && 'data-desc' === ( $classBFinds[0]['attr'] ?? '' ), 'v1.4.0 Class-B heuristic ignores data-ari-sizes/data-sizes/media-query sizes and data-search/data-filter/data-keywords while still flagging real prose data-desc' );
 
 // Clean temporary test directory.
 $it = new RecursiveIteratorIterator(

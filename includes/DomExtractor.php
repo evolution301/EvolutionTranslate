@@ -237,6 +237,7 @@ final class DomExtractor {
 			'data-id' => true, 'data-slug' => true, 'data-sku' => true, 'data-json' => true,
 			'data-config' => true, 'data-options' => true, 'data-settings' => true, 'data-src' => true,
 			'data-srcset' => true, 'data-bg' => true, 'data-lazy-src' => true, 'data-sizes' => true,
+			'data-ari-sizes' => true, 'data-search' => true, 'data-filter' => true, 'data-keywords' => true,
 			'data-class' => true, 'data-style' => true, 'data-target' => true, 'data-toggle' => true,
 			'data-action' => true, 'data-nonce' => true, 'data-url' => true, 'data-href' => true,
 			'data-no-translate' => true, 'data-evot-translate' => true, 'data-evot-no-rewrite' => true,
@@ -260,6 +261,9 @@ final class DomExtractor {
 					continue;
 				}
 				if ( false !== strpos( $val, '::' ) || false !== strpos( $val, '=>' ) || 1 === preg_match( '/[{}();=]{2,}/', $val ) ) {
+					continue;
+				}
+				if ( 1 === preg_match( '/(?:max|min)-width\s*:.*?(?:vw|px)\b/i', $val ) ) {
 					continue;
 				}
 				$words = array();

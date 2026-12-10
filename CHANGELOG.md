@@ -2,6 +2,11 @@
 
 All notable changes to **EvolutionTranslate** are documented in this file.
 
+## [1.4.1] - 2026-12-10
+
+### Fixed & Improved
+- **Reduced Class-B Audit False Positives (`DomExtractor`)**: Added `data-ari-sizes` (alongside `data-sizes`), CSS media-query size patterns (`/(?:max|min)-width\s*:.*?(?:vw|px)\b/i`), and hidden frontend search-index attributes (`data-search`, `data-filter`, `data-keywords`) to `DomExtractor::detectSuspiciousDataAttrs()` ignore rules so post-upgrade audits never flag non-visible responsive-image or search-index attributes.
+
 ## [1.4.0] - 2026-12-10
 
 ### Added & Improved

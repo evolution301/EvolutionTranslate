@@ -4,7 +4,7 @@ Tags: translation, multilingual, seo, hreflang, ai-localization
 Requires at least: 5.8
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 1.4.0
+Stable tag: 1.4.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -15,6 +15,9 @@ AI-native whole-page semantic localization engine with O(1) compiled PHP snapsho
 EvolutionTranslate replaces bloated legacy translation plugins with an O(1) zero-SQL compiled snapshot architecture, whole-sentence inline-tag reordering, a 95% Readiness Indexation Gate, Contact Form 7 inquiry language attribution, and native EvolutionCache synergy.
 
 == Changelog ==
+
+= 1.4.1 =
+* Reduced Class-B `data-*` audit false positives by ignoring responsive image size attributes (`data-ari-sizes`, `data-sizes`, and CSS `max-width`/`min-width` + `vw`/`px` strings) and hidden frontend search-index attributes (`data-search`, `data-filter`, `data-keywords`).
 
 = 1.4.0 =
 * Added safe `data-evot-*` attribute extraction/translation, opt-in generic business attrs in Tab 4 (hard-blocking `data-id`/`data-slug`/`data-sku`/`data-json`), `data-evot-url`/`data-evot-href` language prefixing, and `<template data-evot-translate="1">` server-side translation.
