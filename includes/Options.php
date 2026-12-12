@@ -101,6 +101,7 @@ final class Options {
 			'llm_effort'              => 'low',       // low (fast/cost-saving) | high (deep reasoning)
 			'llm_custom_prompt'       => '',
 			'queue_batch_size'        => 2,
+			'fetch_timeout'           => 30, // v1.4.4 configurable internal HTML fetch timeout (10..120s, helps slow Elementor/heavy sites)
 
 			// Mode A zero-API-key untranslated change email digest (v1.1.0).
 			'notify_mode'             => 'daily', // daily | debounce_30m | off
@@ -109,6 +110,7 @@ final class Options {
 			// Lifecycle, security hardening, updates & AI takeover key (Q6 & v1.3.0).
 			'remote_api_enabled'      => 1,  // 1 = allow X-EvolutionTranslate-Key takeover; 0 = admin-session only
 			'remote_api_ip_allowlist' => '', // optional comma/newline IPv4/IPv6/CIDR allowlist for remote key requests
+			'trust_cloudflare_ip'     => 0,  // 1 = trust CF-Connecting-IP header (enable ONLY when origin is strictly behind Cloudflare)
 			'cache_synergy'           => 1,
 			'github_updates'          => 1,
 			'wipe_on_uninstall'       => 0,
@@ -224,12 +226,16 @@ final class Options {
 			'rtl_auto_fix',
 			'auto_translate_posts',
 			'remote_api_enabled',
+			'trust_cloudflare_ip',
 			'cache_synergy',
 			'github_updates',
 			'wipe_on_uninstall',
 		);
 
 		$isFormPost = ! empty( $in['_evot_form_submit'] );
+		if ( $isFormPost && ! empty( $prev ) ) {
+			update_option( self::SNAPSHOT_OPT, $prev, false );
+		}
 		foreach ( $boolKeys as $bk ) {
 			if ( array_key_exists( $bk, $in ) ) {
 				$clean[ $bk ] = ! empty( $in[ $bk ] ) ? 1 : 0;
@@ -247,7 +253,7 @@ final class Options {
 			}
 		}
 
-		if ( isset( $in['target_langs'] ) ) {
+		if ( array_key_exists( 'target_langs', $in ) ) {
 			$rawLangs = is_array( $in['target_langs'] )
 				? $in['target_langs']
 				: preg_split( '/[\s,]+/', (string) $in['target_langs'], -1, PREG_SPLIT_NO_EMPTY );
@@ -259,6 +265,8 @@ final class Options {
 				}
 			}
 			$clean['target_langs'] = $tOut;
+		} elseif ( $isFormPost && isset( $in['_evot_tab_fields'] ) && is_array( $in['_evot_tab_fields'] ) && in_array( 'target_langs', $in['_evot_tab_fields'], true ) ) {
+			$clean['target_langs'] = array();
 		}
 
 		if ( isset( $in['switcher_preset'] ) && in_array( $in['switcher_preset'], array( 'v1', 'v2', 'v3', 'v4', 'v5' ), true ) ) {
@@ -317,7 +325,9 @@ final class Options {
 		$textAreas = array( 'brand_context', 'protected_terms', 'exclude_paths', 'exclude_selectors', 'sitemap_exclude_cpts' );
 		foreach ( $textAreas as $tk ) {
 			if ( isset( $in[ $tk ] ) ) {
-				$clean[ $tk ] = trim( wp_kses_post( (string) $in[ $tk ] ) );
+				$rawTxt       = wp_strip_all_tags( (string) $in[ $tk ] );
+				$rawTxt       = (string) preg_replace( '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $rawTxt );
+				$clean[ $tk ] = trim( $rawTxt );
 			}
 		}
 
@@ -329,7 +339,7 @@ final class Options {
 				: '{}';
 		}
 
-		if ( isset( $in['auto_translate_types'] ) ) {
+		if ( array_key_exists( 'auto_translate_types', $in ) ) {
 			$rawTypes = is_array( $in['auto_translate_types'] )
 				? $in['auto_translate_types']
 				: preg_split( '/[\s,]+/', (string) $in['auto_translate_types'], -1, PREG_SPLIT_NO_EMPTY );
@@ -340,7 +350,9 @@ final class Options {
 					$ptOut[] = $k;
 				}
 			}
-			$clean['auto_translate_types'] = $ptOut ? $ptOut : array( 'post' );
+			$clean['auto_translate_types'] = $ptOut;
+		} elseif ( $isFormPost && isset( $in['_evot_tab_fields'] ) && is_array( $in['_evot_tab_fields'] ) && in_array( 'auto_translate_types', $in['_evot_tab_fields'], true ) ) {
+			$clean['auto_translate_types'] = array();
 		}
 
 		if ( isset( $in['llm_preset'] ) && in_array( $in['llm_preset'], array( 'deepseek', 'openai', 'gemini', 'anthropic', 'custom' ), true ) ) {
@@ -390,6 +402,9 @@ final class Options {
 		}
 		if ( isset( $in['queue_batch_size'] ) ) {
 			$clean['queue_batch_size'] = max( 1, min( 10, (int) $in['queue_batch_size'] ) );
+		}
+		if ( isset( $in['fetch_timeout'] ) ) {
+			$clean['fetch_timeout'] = max( 10, min( 120, (int) $in['fetch_timeout'] ) );
 		}
 		if ( isset( $in['llm_tone'] ) && in_array( $in['llm_tone'], array( 'editorial', 'b2b_trade', 'conversion', 'literal' ), true ) ) {
 			$clean['llm_tone'] = $in['llm_tone'];

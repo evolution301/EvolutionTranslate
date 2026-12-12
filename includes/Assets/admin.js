@@ -1,4 +1,4 @@
-/* EvolutionTranslate v1.4.3 — VI 2.0 Admin Console Controller (Zero external deps) */
+/* EvolutionTranslate v1.4.4 — VI 2.0 Admin Console Controller (Zero external deps) */
 (function () {
   'use strict';
 
@@ -147,11 +147,12 @@
       var lObj = (p.languages && p.languages[state.curLang]) ? p.languages[state.curLang] : { coverage_pct: 0, indexable: false };
       var act = p.post_id === state.curPostId ? ' is-active' : '';
       var dotCls = lObj.indexable ? 'evos-dot--ok' : 'evos-dot--warn';
+      var pctText = (lObj.coverage_pct === null || typeof lObj.coverage_pct === 'undefined') ? '--' : (esc(lObj.coverage_pct) + '%');
       return '<div class="evos-pg-item' + act + '" data-pick-post="' + p.post_id + '">'
         + '<div style="font-weight:600;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(p.title) + '</div>'
         + '<div class="evos-flex-between evos-mt-6">'
         + '<span class="evos-mono evos-muted" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(p.path || '/') + '</span>'
-        + '<span class="evos-chip evos-chip--xs"><span class="evos-dot ' + dotCls + '"></span>' + esc(lObj.coverage_pct) + '%</span>'
+        + '<span class="evos-chip evos-chip--xs"><span class="evos-dot ' + dotCls + '"></span>' + pctText + '</span>'
         + '</div></div>';
     }).join('');
   }
@@ -199,10 +200,19 @@
     if (urlEl) urlEl.textContent = ins.target_url || '';
     if (prevLnk && ins.target_url) prevLnk.href = ins.target_url;
 
-    var st = ins.lang_status || { coverage_pct: 0, indexable: false };
+    var st = ins.lang_status || { coverage_pct: null, stored_coverage_pct: 0, indexable: false };
+    var fetchFailed = (ins.fetch_ok === false);
+    var covDisplay = (st.coverage_pct === null || typeof st.coverage_pct === 'undefined')
+      ? (esc(st.stored_coverage_pct || 0) + '%（待重扫）')
+      : (esc(st.coverage_pct) + '%');
     if (gateEl) {
-      gateEl.innerHTML = '<span class="evos-chip"><span class="evos-dot ' + (st.indexable ? 'evos-dot--ok' : 'evos-dot--warn') + '"></span>'
-        + esc(st.coverage_pct || 0) + '% · ' + (st.indexable ? '已达标开放 Sitemap' : '门禁保护 noindex') + '</span>';
+      if (fetchFailed) {
+        gateEl.innerHTML = '<span class="evos-chip"><span class="evos-dot evos-dot--err"></span>抓取受限 · 沿用已存 '
+          + esc(st.stored_coverage_pct || 0) + '% · ' + (st.indexable ? '已放行' : '门禁保护') + '</span>';
+      } else {
+        gateEl.innerHTML = '<span class="evos-chip"><span class="evos-dot ' + (st.indexable ? 'evos-dot--ok' : 'evos-dot--warn') + '"></span>'
+          + covDisplay + ' · ' + (st.indexable ? '已达标开放 Sitemap' : '门禁保护 noindex') + '</span>';
+      }
     }
     if (skuEl) {
       var hits = ins.glossary_hit || [];
@@ -228,12 +238,18 @@
     }
 
     var rows = ins.rows || [];
+    var fetchBanner = fetchFailed
+      ? '<div style="margin-bottom:10px;padding:10px 12px;border:1px solid #FECDD3;background:#FFF1F2;border-radius:8px;font-size:12px;color:#9F1239;">'
+        + '<strong>源页实时抓取未完整成功</strong>（来源：<code>' + esc(ins.fetch_source || 'failed') + '</code>'
+        + (ins.fetch_error ? (' · ' + esc(ins.fetch_error)) : '')
+        + '）。已自动保留原覆盖率不被降级；Elementor 慢站可在「AI 接管 &amp; 自动队列」调高抓取超时或通过 <code>POST /recheck</code> 传入 HTML。</div>'
+      : '';
     if (!rows.length) {
-      bodyEl.innerHTML = '<div class="evos-empty">本页无可提取文本段落。</div>';
+      bodyEl.innerHTML = fetchBanner + '<div class="evos-empty">' + (fetchFailed ? '因源页抓取失败，未能提取实时段落。' : '本页无可提取文本段落。') + '</div>';
       return;
     }
 
-    bodyEl.innerHTML = rows.map(function (r, idx) {
+    bodyEl.innerHTML = fetchBanner + rows.map(function (r, idx) {
       var isTitle = r.ctx === 'title';
       var isMeta = r.ctx === 'meta_desc';
       var cap = isTitle ? 65 : (isMeta ? 158 : 0);
@@ -1011,15 +1027,7 @@
         if (btnCopyAuditPrompt.disabled) return;
         var txt = btnCopyAuditPrompt.getAttribute('data-prompt') || '';
         if (!txt) return;
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(txt).then(function () {
-            toast('已复制 AI Agent 接管补翻指令！');
-          }).catch(function () {
-            toast('复制失败，请前往「AI 接管 & 自动队列」手动复制');
-          });
-        } else {
-          toast('当前浏览器环境不支持一键复制，请前往「AI 接管 & 自动队列」手动复制');
-        }
+        copyText(txt, '已复制 AI Agent 接管补翻指令！');
       });
     }
 

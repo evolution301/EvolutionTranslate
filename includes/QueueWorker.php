@@ -34,6 +34,7 @@ final class QueueWorker {
 	public static function boot(): void {
 		add_filter( 'cron_schedules', array( __CLASS__, 'addCronInterval' ) );
 		add_action( 'save_post', array( __CLASS__, 'onSavePost' ), 99, 3 );
+		add_action( 'elementor/document/after_save', array( __CLASS__, 'onElementorAfterSave' ), 20, 2 );
 		add_action( 'transition_post_status', array( __CLASS__, 'onTransitionPostStatus' ), 20, 3 );
 		add_action( 'wp_trash_post', array( __CLASS__, 'purgePostFromQueue' ), 20, 1 );
 		add_action( 'before_delete_post', array( __CLASS__, 'purgePostFromQueue' ), 20, 1 );
@@ -249,6 +250,28 @@ final class QueueWorker {
 	}
 
 	/**
+	 * Trigger change detection & incremental queue when Elementor saves a document (`elementor/document/after_save`).
+	 *
+	 * @param object     $document Elementor document instance.
+	 * @param mixed|null $data     Saved document payload.
+	 */
+	public static function onElementorAfterSave( $document, $data = null ): void {
+		if ( ! is_object( $document ) ) {
+			return;
+		}
+		$postId = method_exists( $document, 'get_main_id' )
+			? (int) $document->get_main_id()
+			: ( method_exists( $document, 'get_id' ) ? (int) $document->get_id() : 0 );
+		if ( $postId <= 0 || ! function_exists( 'get_post' ) ) {
+			return;
+		}
+		$post = get_post( $postId );
+		if ( is_object( $post ) ) {
+			self::onSavePost( $postId, $post, true );
+		}
+	}
+
+	/**
 	 * Detect new or genuinely modified posts and enqueue target languages cleanly.
 	 *
 	 * @param int      $post_id Post ID.
@@ -270,10 +293,57 @@ final class QueueWorker {
 			return;
 		}
 
-		$rmTitle     = (string) get_post_meta( $post_id, 'rank_math_title', true );
-		$rmDesc      = (string) get_post_meta( $post_id, 'rank_math_description', true );
-		$fingerprint = sha1( $post->post_title . '|' . $rmTitle . '|' . $rmDesc . '|' . $post->post_content );
-		$prevHash    = (string) get_post_meta( $post_id, '_evot_content_hash', true );
+		$metaKeys = array(
+			'rank_math_title',
+			'rank_math_description',
+			'_yoast_wpseo_title',
+			'_yoast_wpseo_metadesc',
+			'_aioseo_title',
+			'_aioseo_description',
+			'_elementor_data',
+		);
+		if ( function_exists( 'apply_filters' ) ) {
+			$filteredKeys = apply_filters( 'evot_post_fingerprint_meta_keys', $metaKeys, $post_id, $post );
+			if ( is_array( $filteredKeys ) ) {
+				$metaKeys = $filteredKeys;
+			}
+		}
+		$fpParts = array(
+			(string) ( $post->post_title ?? '' ),
+			(string) ( $post->post_excerpt ?? '' ),
+			(string) ( $post->post_content ?? '' ),
+		);
+		$localMetaValues = array();
+		foreach ( $metaKeys as $mKey ) {
+			$mKey = (string) $mKey;
+			if ( '' === $mKey ) {
+				continue;
+			}
+			$mv        = get_post_meta( $post_id, $mKey, true );
+			$mvStr     = ( is_array( $mv ) || is_object( $mv ) ) ? (string) wp_json_encode( $mv ) : (string) $mv;
+			$fpParts[] = $mKey . '=' . $mvStr;
+			if ( in_array( $mKey, array( 'rank_math_title', 'rank_math_description', '_yoast_wpseo_title', '_yoast_wpseo_metadesc', '_aioseo_title', '_aioseo_description' ), true ) ) {
+				$localMetaValues[ $mKey ] = $mvStr;
+			}
+		}
+		$fingerprint = sha1( implode( "\x1f", $fpParts ) );
+		$localFp     = sha1(
+			implode(
+				"\x1f",
+				array(
+					(string) ( $post->post_title ?? '' ),
+					(string) ( $post->post_content ?? '' ),
+					(string) ( $localMetaValues['rank_math_title'] ?? '' ),
+					(string) ( $localMetaValues['rank_math_description'] ?? '' ),
+					(string) ( $localMetaValues['_yoast_wpseo_title'] ?? '' ),
+					(string) ( $localMetaValues['_yoast_wpseo_metadesc'] ?? '' ),
+					(string) ( $localMetaValues['_aioseo_title'] ?? '' ),
+					(string) ( $localMetaValues['_aioseo_description'] ?? '' ),
+				)
+			)
+		);
+		$prevHash      = (string) get_post_meta( $post_id, '_evot_content_hash', true );
+		$prevLocalHash = (string) get_post_meta( $post_id, '_evot_local_content_hash', true );
 
 		// Zero wasted work if content + SEO meta haven't changed!
 		if ( '' !== $prevHash && hash_equals( $prevHash, $fingerprint ) ) {
@@ -281,10 +351,13 @@ final class QueueWorker {
 		}
 
 		update_post_meta( $post_id, '_evot_content_hash', $fingerprint );
+		update_post_meta( $post_id, '_evot_local_content_hash', $localFp );
 
-		// Immediately recalculate real per-language coverage locally (0 HTTP loopback) so edited pages
-		// accurately enforce the 95% Indexation Gate and only dirty languages enter the queue.
-		$langStatus = DomExtractor::recalcPostCoverageLocal( $post );
+		// Only run local coverage recalc when core local-renderable fields changed; if ONLY non-local fields
+		// (e.g. `post_excerpt`, `_elementor_data`, or custom `evot_post_fingerprint_meta_keys`) changed, enqueue
+		// directly so local HTML cannot falsely report `dirty_count === 0` and swallow the edit!
+		$onlyNonLocalChanged = ( '' !== $prevLocalHash && hash_equals( $prevLocalHash, $localFp ) );
+		$langStatus          = $onlyNonLocalChanged ? array() : DomExtractor::recalcPostCoverageLocal( $post );
 		$dirtyLangs = array();
 		$cleanLangs = array();
 		if ( ! empty( $langStatus ) ) {
@@ -540,41 +613,23 @@ final class QueueWorker {
 			if ( '' === $l ) {
 				continue;
 			}
-			$existing = $wpdb->get_var(
-				$wpdb->prepare( "SELECT id FROM {$qTbl} WHERE post_id = %d AND lang = %s LIMIT 1", $post_id, $l )
+			$qRes = $wpdb->query(
+				$wpdb->prepare(
+					"INSERT INTO {$qTbl} (post_id, lang, reason, source_hash, status, attempts, last_error, created_at, updated_at) "
+					. "VALUES (%d, %s, %s, %s, 'pending', 0, NULL, %s, %s) "
+					. 'ON DUPLICATE KEY UPDATE '
+					. "reason = VALUES(reason), source_hash = VALUES(source_hash), status = 'pending', attempts = 0, last_error = NULL, updated_at = VALUES(updated_at)",
+					$post_id,
+					$l,
+					$reason,
+					$source_hash,
+					$now,
+					$now
+				)
 			);
-			if ( $existing ) {
-				$wpdb->update(
-					$qTbl,
-					array(
-						'reason'      => $reason,
-						'source_hash' => $source_hash,
-						'status'      => 'pending',
-						'attempts'    => 0,
-						'last_error'  => null,
-						'updated_at'  => $now,
-					),
-					array( 'id' => (int) $existing ),
-					array( '%s', '%s', '%s', '%d', '%s', '%s' ),
-					array( '%d' )
-				);
-			} else {
-				$wpdb->insert(
-					$qTbl,
-					array(
-						'post_id'     => $post_id,
-						'lang'        => $l,
-						'reason'      => $reason,
-						'source_hash' => $source_hash,
-						'status'      => 'pending',
-						'attempts'    => 0,
-						'created_at'  => $now,
-						'updated_at'  => $now,
-					),
-					array( '%d', '%s', '%s', '%s', '%s', '%d', '%s', '%s' )
-				);
+			if ( false !== $qRes ) {
+				++$added;
 			}
-			++$added;
 		}
 		self::$pendingPostCountCache = null;
 		return $added;
@@ -826,23 +881,29 @@ final class QueueWorker {
 					continue;
 				}
 
-				$bundle = DomExtractor::extractBundle( $postId, '', array( $lang ) );
+				$bundle = DomExtractor::extractBundle( $postId, '', array( $lang ), '', true, array( 'return_html' => true ) );
 				$langSt = $bundle['lang_status'][ $lang ] ?? array();
 				$total  = (int) ( $langSt['total'] ?? 0 );
 				$dirtyH = $langSt['dirty_hashes'] ?? array();
 
-				if ( $total <= 0 ) {
+				// Never mark `already_100pct` or spend paid LLM tokens on a failed fetch, `local_fallback`, or `suspicious_drop`!
+				if ( empty( $bundle['fetch_ok'] ) || $total <= 0 ) {
+					$fetchErrMsg = sprintf(
+						'Source fetch failed (%s): %s',
+						(string) ( $bundle['fetch_source'] ?? 'failed' ),
+						'' !== (string) ( $bundle['fetch_error'] ?? '' ) ? (string) $bundle['fetch_error'] : 'No extractable segments'
+					);
 					$wpdb->update(
 						$qTbl,
 						array(
 							'status'     => 'failed',
-							'last_error' => 'No extractable segments (check loopback fetch)',
+							'last_error' => substr( $fetchErrMsg, 0, 500 ),
 							'updated_at' => current_time( 'mysql' ),
 						),
 						array( 'id' => $qid )
 					);
 					self::$pendingPostCountCache = null;
-					$details[] = array( 'post_id' => $postId, 'lang' => $lang, 'error' => 'No extractable segments' );
+					$details[] = array( 'post_id' => $postId, 'lang' => $lang, 'error' => $fetchErrMsg );
 					continue;
 				}
 
@@ -889,10 +950,42 @@ final class QueueWorker {
 					}
 				}
 
-				$summary = $post->post_title . ' (' . $bundle['source_url'] . ')';
-				$res     = LlmClient::translateBundle( $lang, $dirtyItems, $summary );
+				$summary    = $post->post_title . ' (' . $bundle['source_url'] . ')';
+				$savedTotal = 0;
+				$onChunk    = static function ( array $chunkTranslations, array $chunkItems ) use ( $lang, $postId, $forceL, &$savedTotal ): void {
+					$chunkToSave = array();
+					foreach ( $chunkItems as $seg ) {
+						$h = $seg['seg_hash'];
+						if ( isset( $chunkTranslations[ $h ] ) ) {
+							$chunkToSave[] = array(
+								'seg_hash'   => $h,
+								'ctx'        => $seg['ctx'],
+								'source'     => $seg['source'],
+								'translated' => $chunkTranslations[ $h ],
+							);
+						}
+					}
+					if ( ! empty( $chunkToSave ) ) {
+						$cSave       = BundleStore::saveSegments( $lang, $chunkToSave, $postId, 1, $forceL, false );
+						$savedTotal += (int) ( $cSave['saved'] ?? 0 );
+					}
+				};
+				$res = LlmClient::translateBundle( $lang, $dirtyItems, $summary, array(), $onChunk );
+
+				if ( $savedTotal > 0 ) {
+					BundleStore::compileSnapshot( $lang, 0 );
+				}
 
 				if ( ! $res['ok'] ) {
+					if ( $savedTotal > 0 ) {
+						$partialOpts = array(
+							'fetch_source'    => (string) ( $bundle['fetch_source'] ?? 'loopback' ),
+							'fetch_http_code' => (int) ( $bundle['fetch_http_code'] ?? 200 ),
+							'fetch_ok'        => true,
+						);
+						DomExtractor::extractBundle( $postId, '', array( $lang ), (string) ( $bundle['raw_html'] ?? '' ), true, $partialOpts );
+						CacheBridge::purgePost( $postId, array( $lang ) );
+					}
 					$wpdb->update(
 						$qTbl,
 						array(
@@ -903,34 +996,27 @@ final class QueueWorker {
 						array( 'id' => $qid )
 					);
 					self::$pendingPostCountCache = null;
-					$details[] = array( 'post_id' => $postId, 'lang' => $lang, 'error' => $res['error'] );
+					$details[] = array( 'post_id' => $postId, 'lang' => $lang, 'saved' => $savedTotal, 'error' => $res['error'] );
 					continue;
 				}
 
-				$toSave = array();
-				foreach ( $dirtyItems as $seg ) {
-					$h = $seg['seg_hash'];
-					if ( isset( $res['translations'][ $h ] ) ) {
-						$toSave[] = array(
-							'seg_hash'   => $h,
-							'ctx'        => $seg['ctx'],
-							'source'     => $seg['source'],
-							'translated' => $res['translations'][ $h ],
-						);
-					}
-				}
-
-				$saveRes   = BundleStore::saveSegments( $lang, $toSave, $postId, 1, $forceL );
-				$recheck   = DomExtractor::extractBundle( $postId, '', array( $lang ) );
+				// O2: Reuse already-fetched HTML for post-translation recheck (0 redundant HTTP requests).
+				$recheckOpts = array(
+					'fetch_source'    => (string) ( $bundle['fetch_source'] ?? 'loopback' ),
+					'fetch_http_code' => (int) ( $bundle['fetch_http_code'] ?? 200 ),
+					'fetch_ok'        => true,
+				);
+				$recheck   = DomExtractor::extractBundle( $postId, '', array( $lang ), (string) ( $bundle['raw_html'] ?? '' ), true, $recheckOpts );
 				$recheckSt = $recheck['lang_status'][ $lang ] ?? array();
 				CacheBridge::purgePost( $postId, array( $lang ) );
 
 				$recheckTotal  = (int) ( $recheckSt['total'] ?? 0 );
 				$recheckDirty  = (int) ( $recheckSt['dirty_count'] ?? 0 );
-				$recheckPct    = (float) ( $recheckSt['coverage_pct'] ?? 0.0 );
-				$isComplete    = ! empty( $recheckSt['indexable'] ) || ( $recheckTotal > 0 && 0 === $recheckDirty );
+				$recheckFetch  = ! empty( $recheck['fetch_ok'] ) && $recheckTotal > 0;
+				$recheckPct    = isset( $recheckSt['coverage_pct'] ) ? (float) $recheckSt['coverage_pct'] : 0.0;
+				$isComplete    = $recheckFetch && 0 === $recheckDirty;
 				$dirtyTotal    = count( $dirtyItems );
-				$savedCount    = count( $toSave );
+				$savedCount    = $savedTotal;
 				$rejectedCount = (int) ( $res['rejected'] ?? 0 );
 				$minRewrite    = (int) ceil( $dirtyTotal * 0.95 );
 				$retranslateOk = ! $isRetr || ( 0 === $rejectedCount && $savedCount >= $minRewrite );
@@ -946,21 +1032,23 @@ final class QueueWorker {
 					$details[] = array(
 						'post_id'      => $postId,
 						'lang'         => $lang,
-						'saved'        => $saveRes['saved'],
+						'saved'        => $savedTotal,
 						'repaired'     => (int) ( $res['repaired'] ?? 0 ),
 						'coverage_pct' => $recheckPct,
 					);
 				} else {
-					$errMsg = ( $isRetr && ! $retranslateOk )
-						? sprintf( 'Incomplete retranslation: saved %d/%d segments (%d rejected by integrity check)', $savedCount, $dirtyTotal, $rejectedCount )
-						: sprintf( 'Incomplete LLM translation: %d dirty segments remain (%.1f%%)', $recheckDirty, $recheckPct );
+					$errMsg = ! $recheckFetch
+						? sprintf( 'Recheck fetch failed (%s): %s', (string) ( $recheck['fetch_source'] ?? 'failed' ), (string) ( $recheck['fetch_error'] ?: 'empty HTML' ) )
+						: ( ( $isRetr && ! $retranslateOk )
+							? sprintf( 'Incomplete retranslation: saved %d/%d segments (%d rejected by integrity check)', $savedCount, $dirtyTotal, $rejectedCount )
+							: sprintf( 'Incomplete LLM translation: %d dirty segments remain (%.1f%%)', $recheckDirty, $recheckPct ) );
 					$wpdb->update(
 						$qTbl,
 						array( 'status' => 'failed', 'last_error' => $errMsg, 'updated_at' => current_time( 'mysql' ) ),
 						array( 'id' => $qid )
 					);
 					self::$pendingPostCountCache = null;
-					$details[] = array( 'post_id' => $postId, 'lang' => $lang, 'saved' => $saveRes['saved'], 'error' => $errMsg );
+					$details[] = array( 'post_id' => $postId, 'lang' => $lang, 'saved' => $savedTotal, 'error' => $errMsg );
 				}
 			}
 

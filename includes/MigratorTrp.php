@@ -127,41 +127,25 @@ final class MigratorTrp {
 					$st   = ( (int) $r['status'] >= 2 ) ? 2 : 1;
 					$hash = sha1( $orig );
 
-					$exists = $wpdb->get_row(
-						$wpdb->prepare( "SELECT id, status FROM {$segTbl} WHERE lang = %s AND seg_hash = %s LIMIT 1", $lang, $hash ),
-						ARRAY_A
+					$qRes = $wpdb->query(
+						$wpdb->prepare(
+							"INSERT INTO {$segTbl} (lang, seg_hash, post_id, ctx, source_text, translated_text, status, updated_at) "
+							. 'VALUES (%s, %s, 0, %s, %s, %s, %d, %s) '
+							. 'ON DUPLICATE KEY UPDATE '
+							. 'translated_text = IF(status < VALUES(status), VALUES(translated_text), translated_text), '
+							. 'updated_at = IF(status < VALUES(status), VALUES(updated_at), updated_at), '
+							. 'status = IF(status < VALUES(status), VALUES(status), status)',
+							$lang,
+							$hash,
+							'body',
+							$orig,
+							$tran,
+							$st,
+							$now
+						)
 					);
-					if ( $exists ) {
-						if ( (int) $exists['status'] < $st ) {
-							$wpdb->update(
-								$segTbl,
-								array(
-									'translated_text' => $tran,
-									'status'          => $st,
-									'updated_at'      => $now,
-								),
-								array( 'id' => (int) $exists['id'] ),
-								array( '%s', '%d', '%s' ),
-								array( '%d' )
-							);
-						} else {
-							continue;
-						}
-					} else {
-						$wpdb->insert(
-							$segTbl,
-							array(
-								'lang'            => $lang,
-								'seg_hash'        => $hash,
-								'post_id'         => 0,
-								'ctx'             => 'body',
-								'source_text'     => $orig,
-								'translated_text' => $tran,
-								'status'          => $st,
-								'updated_at'      => $now,
-							),
-							array( '%s', '%s', '%d', '%s', '%s', '%s', '%d', '%s' )
-						);
+					if ( false === $qRes || 0 === (int) $qRes ) {
+						continue;
 					}
 
 					$touchedLangs[ $lang ] = true;

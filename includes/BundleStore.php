@@ -132,20 +132,30 @@ final class BundleStore {
 	 * @param string       $file Target file path.
 	 * @param array<mixed> $data Array to export.
 	 */
-	private static function writePhpSnapshot( string $file, array $data ): void {
+	private static function writePhpSnapshot( string $file, array $data ): bool {
 		$export = "<?php\ndefined( 'ABSPATH' ) || exit;\nreturn " . var_export( $data, true ) . ";\n";
 		$tmp    = $file . '.tmp.' . uniqid( '', true );
-		if ( false !== @file_put_contents( $tmp, $export ) ) {
-			@rename( $tmp, $file );
-			if ( function_exists( 'opcache_invalidate' ) ) {
-				@opcache_invalidate( $file, true );
-			}
+		if ( false === @file_put_contents( $tmp, $export, LOCK_EX ) ) {
+			return false;
 		}
+		$ok = @rename( $tmp, $file );
+		if ( ! $ok ) {
+			// Windows-safe fallback when target file is open/read concurrently.
+			if ( @copy( $tmp, $file ) ) {
+				$ok = true;
+			}
+			@unlink( $tmp );
+		}
+		if ( $ok && function_exists( 'opcache_invalidate' ) ) {
+			@opcache_invalidate( $file, true );
+		}
+		return $ok;
 	}
 
 	/**
 	 * Load O(1) dictionary map `[seg_hash => translated_text]` for rendering a frontend request.
-	 * Uses compiled OPcache-friendly PHP snapshot files — ZERO SQL queries on hot path!
+	 * Uses `global.php` as the single authoritative source of truth (0 SQL on hot path, zero stale bundle divergence).
+	 * If a legacy/pre-seeded `bundle-{id}.php` file exists on disk, `global.php` takes precedence via `array_replace($page, $global)`.
 	 *
 	 * @param string $lang    Target language code.
 	 * @param int    $post_id Singular post/page ID (0 for archives/404).
@@ -171,21 +181,19 @@ final class BundleStore {
 		}
 
 		$pFile = $dir . 'bundle-' . $post_id . '.php';
-		$page  = array();
 		if ( is_file( $pFile ) ) {
 			$loaded = @include $pFile;
-			if ( is_array( $loaded ) ) {
-				$page = $loaded;
+			if ( is_array( $loaded ) && ! empty( $loaded ) ) {
+				return array_replace( $loaded, $global );
 			}
-		} else {
-			$page = self::compileSnapshot( $lang, $post_id );
 		}
 
-		return $page ? array_replace( $global, $page ) : $global;
+		return $global;
 	}
 
 	/**
-	 * Compile & atomically write PHP array snapshot for a language + scope (0 = global/all fallback, >0 = post).
+	 * Compile & atomically write PHP array snapshot for a language + scope (0 = authoritative global dictionary, >0 = post).
+	 * Paginates `global.php` in 10,000-row chunks so large sites never hit a hard truncation ceiling.
 	 *
 	 * @param string $lang    Target language.
 	 * @param int    $post_id Post ID or 0 for global dictionary.
@@ -201,13 +209,35 @@ final class BundleStore {
 		$map    = array();
 
 		if ( 0 === $post_id ) {
-			$rows = $wpdb->get_results(
-				$wpdb->prepare(
-					"SELECT seg_hash, translated_text FROM {$segTbl} WHERE lang = %s AND status >= 1 AND translated_text <> '' ORDER BY post_id ASC, id ASC LIMIT 100000",
-					$lang
-				),
-				ARRAY_A
-			);
+			$lastId    = 0;
+			$chunkSize = 10000;
+			$guard     = 0;
+			while ( $guard < 200 ) {
+				++$guard;
+				$rows = $wpdb->get_results(
+					$wpdb->prepare(
+						"SELECT id, seg_hash, translated_text FROM {$segTbl} WHERE lang = %s AND id > %d AND status >= 1 AND translated_text <> '' ORDER BY id ASC LIMIT %d",
+						$lang,
+						$lastId,
+						$chunkSize
+					),
+					ARRAY_A
+				);
+				if ( ! is_array( $rows ) || empty( $rows ) ) {
+					break;
+				}
+				$maxId = $lastId;
+				foreach ( $rows as $r ) {
+					$map[ $r['seg_hash'] ] = (string) $r['translated_text'];
+					if ( isset( $r['id'] ) && (int) $r['id'] > $maxId ) {
+						$maxId = (int) $r['id'];
+					}
+				}
+				if ( count( $rows ) < $chunkSize || $maxId <= $lastId ) {
+					break;
+				}
+				$lastId = $maxId;
+			}
 			$file = self::ensureCacheDir( $lang ) . 'global.php';
 		} else {
 			$rows = $wpdb->get_results(
@@ -218,13 +248,12 @@ final class BundleStore {
 				),
 				ARRAY_A
 			);
-			$file = self::ensureCacheDir( $lang ) . 'bundle-' . $post_id . '.php';
-		}
-
-		if ( is_array( $rows ) ) {
-			foreach ( $rows as $r ) {
-				$map[ $r['seg_hash'] ] = (string) $r['translated_text'];
+			if ( is_array( $rows ) ) {
+				foreach ( $rows as $r ) {
+					$map[ $r['seg_hash'] ] = (string) $r['translated_text'];
+				}
 			}
+			$file = self::ensureCacheDir( $lang ) . 'bundle-' . $post_id . '.php';
 		}
 
 		self::writePhpSnapshot( $file, $map );
@@ -331,43 +360,21 @@ final class BundleStore {
 			if ( '' === $dstSafe ) {
 				continue;
 			}
-			$existing = $wpdb->get_var(
+			$qRes = $wpdb->query(
 				$wpdb->prepare(
-					"SELECT id FROM {$mediaTbl} WHERE lang = %s AND post_id = %d AND src_hash = %s LIMIT 1",
+					"INSERT INTO {$mediaTbl} (lang, post_id, src_hash, media_type, source_url, target_url, updated_at) VALUES (%s, %d, %s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE media_type = VALUES(media_type), source_url = VALUES(source_url), target_url = VALUES(target_url), updated_at = VALUES(updated_at)",
 					$lang,
 					$post_id,
-					$srcHash
+					$srcHash,
+					$type,
+					$src,
+					$dstSafe,
+					$now
 				)
 			);
-			if ( $existing ) {
-				$wpdb->update(
-					$mediaTbl,
-					array(
-						'media_type' => $type,
-						'source_url' => $src,
-						'target_url' => $dstSafe,
-						'updated_at' => $now,
-					),
-					array( 'id' => (int) $existing ),
-					array( '%s', '%s', '%s', '%s' ),
-					array( '%d' )
-				);
-			} else {
-				$wpdb->insert(
-					$mediaTbl,
-					array(
-						'lang'       => $lang,
-						'post_id'    => $post_id,
-						'src_hash'   => $srcHash,
-						'media_type' => $type,
-						'source_url' => $src,
-						'target_url' => $dstSafe,
-						'updated_at' => $now,
-					),
-					array( '%s', '%d', '%s', '%s', '%s', '%s', '%s' )
-				);
+			if ( false !== $qRes ) {
+				++$saved;
 			}
-			++$saved;
 		}
 
 		self::compileMediaSnapshot( $lang, $post_id );
@@ -424,14 +431,40 @@ final class BundleStore {
 
 	/**
 	 * Record updated translation coverage percentage (0.0 .. 100.0) for a post + language into `coverage.php`.
+	 * Protected by an exclusive file lock + in-lock disk reload + OPcache invalidation to prevent lost updates under concurrency.
 	 */
 	public static function updateCoverage( string $lang, int $post_id, float $pct ): void {
-		$lang               = sanitize_key( $lang );
-		$map                = self::loadCoverageMap( $lang );
-		$map[ $post_id ]    = round( max( 0.0, min( 100.0, $pct ) ), 1 );
-		$file               = self::ensureCacheDir( $lang ) . 'coverage.php';
-		self::$coverageCache[ $lang ] = $map;
-		self::writePhpSnapshot( $file, $map );
+		$lang     = sanitize_key( $lang );
+		$dir      = self::ensureCacheDir( $lang );
+		$file     = $dir . 'coverage.php';
+		$lockFile = $dir . 'coverage.lock';
+		$normPct  = round( max( 0.0, min( 100.0, $pct ) ), 1 );
+
+		$fp = @fopen( $lockFile, 'c' );
+		if ( is_resource( $fp ) ) {
+			@flock( $fp, LOCK_EX );
+		}
+		try {
+			$map = array();
+			if ( is_file( $file ) ) {
+				if ( function_exists( 'opcache_invalidate' ) ) {
+					@opcache_invalidate( $file, true );
+				}
+				$loaded = @include $file;
+				if ( is_array( $loaded ) ) {
+					$map = $loaded;
+				}
+			}
+			$map[ $post_id ] = $normPct;
+			if ( self::writePhpSnapshot( $file, $map ) ) {
+				self::$coverageCache[ $lang ] = $map;
+			}
+		} finally {
+			if ( is_resource( $fp ) ) {
+				@flock( $fp, LOCK_UN );
+				@fclose( $fp );
+			}
+		}
 	}
 
 	/**
@@ -484,7 +517,8 @@ final class BundleStore {
 		array $items,
 		int $post_id = 0,
 		int $status = 2,
-		bool $forceOverwriteLocked = true
+		bool $forceOverwriteLocked = true,
+		bool $compileSnapshots = true
 	): array {
 		global $wpdb;
 		$lang   = sanitize_key( $lang );
@@ -494,69 +528,98 @@ final class BundleStore {
 		$locked = 0;
 		$bad    = 0;
 
+		// Pre-validate items and batch-load existing locked (`status >= 2`) hashes when protecting human locks.
+		$prepared    = array();
+		$checkHashes = array();
 		foreach ( $items as $item ) {
+			if ( ! is_array( $item ) ) {
+				++$bad;
+				continue;
+			}
 			$src     = isset( $item['source'] ) ? (string) $item['source'] : '';
 			$dst     = isset( $item['translated'] ) ? trim( (string) $item['translated'] ) : '';
 			$ctx     = isset( $item['ctx'] ) ? sanitize_key( (string) $item['ctx'] ) : 'body';
 			$rowStat = isset( $item['status'] ) ? max( 1, min( 2, (int) $item['status'] ) ) : $status;
 			$hash    = ! empty( $item['seg_hash'] ) ? strtolower( trim( (string) $item['seg_hash'] ) ) : self::hash( $src );
 
-			if ( '' === $dst || 40 !== strlen( $hash ) ) {
+			if ( '' === $dst || 40 !== strlen( $hash ) || 1 !== preg_match( '/^[a-f0-9]{40}$/', $hash ) ) {
 				++$bad;
 				continue;
 			}
 			if ( '' === $src ) {
 				$src = '[hash:' . $hash . ']';
 			}
-
-			$existing = $wpdb->get_row(
-				$wpdb->prepare( "SELECT id, status, post_id FROM {$segTbl} WHERE lang = %s AND seg_hash = %s LIMIT 1", $lang, $hash ),
-				ARRAY_A
-			);
-
-			if ( $existing ) {
-				if ( (int) $existing['status'] >= 2 && $rowStat < 2 && ! $forceOverwriteLocked ) {
-					++$locked;
-					continue;
-				}
-				$keepPost = ( (int) $existing['post_id'] > 0 ) ? (int) $existing['post_id'] : $post_id;
-				$newStat  = $forceOverwriteLocked ? $rowStat : max( (int) $existing['status'], $rowStat );
-				$wpdb->update(
-					$segTbl,
-					array(
-						'post_id'         => $keepPost,
-						'ctx'             => $ctx,
-						'translated_text' => $dst,
-						'status'          => $newStat,
-						'updated_at'      => $now,
-					),
-					array( 'id' => (int) $existing['id'] ),
-					array( '%d', '%s', '%s', '%d', '%s' ),
-					array( '%d' )
-				);
-			} else {
-				$wpdb->insert(
-					$segTbl,
-					array(
-						'lang'            => $lang,
-						'seg_hash'        => $hash,
-						'post_id'         => $post_id,
-						'ctx'             => $ctx,
-						'source_text'     => $src,
-						'translated_text' => $dst,
-						'status'          => $rowStat,
-						'updated_at'      => $now,
-					),
-					array( '%s', '%s', '%d', '%s', '%s', '%s', '%d', '%s' )
-				);
+			if ( ! $forceOverwriteLocked && $rowStat < 2 ) {
+				$checkHashes[ $hash ] = true;
 			}
-			++$saved;
+			$prepared[] = array(
+				'hash'   => $hash,
+				'ctx'    => '' !== $ctx ? $ctx : 'body',
+				'src'    => $src,
+				'dst'    => $dst,
+				'status' => $rowStat,
+			);
 		}
 
-		if ( $saved > 0 ) {
-			if ( $post_id > 0 ) {
-				self::compileSnapshot( $lang, $post_id );
+		$lockedSet = array();
+		if ( ! empty( $checkHashes ) && is_object( $wpdb ) ) {
+			$existingDetails = self::getSegmentsDetail( $lang, array_keys( $checkHashes ) );
+			foreach ( $existingDetails as $eh => $ed ) {
+				if ( (int) ( $ed['status'] ?? 0 ) >= 2 ) {
+					$lockedSet[ $eh ] = true;
+				}
 			}
+		}
+
+		foreach ( $prepared as $row ) {
+			$hash    = $row['hash'];
+			$rowStat = $row['status'];
+			if ( ! $forceOverwriteLocked && $rowStat < 2 && isset( $lockedSet[ $hash ] ) ) {
+				++$locked;
+				continue;
+			}
+
+			if ( $forceOverwriteLocked || $rowStat >= 2 ) {
+				$sql = "INSERT INTO {$segTbl} (lang, seg_hash, post_id, ctx, source_text, translated_text, status, updated_at) "
+					. 'VALUES (%s, %s, %d, %s, %s, %s, %d, %s) '
+					. 'ON DUPLICATE KEY UPDATE '
+					. 'post_id = IF(post_id > 0, post_id, VALUES(post_id)), '
+					. 'ctx = VALUES(ctx), '
+					. "source_text = IF(source_text = '' OR LEFT(source_text, 6) = '[hash:', VALUES(source_text), source_text), "
+					. 'translated_text = VALUES(translated_text), '
+					. 'status = VALUES(status), '
+					. 'updated_at = VALUES(updated_at)';
+			} else {
+				$sql = "INSERT INTO {$segTbl} (lang, seg_hash, post_id, ctx, source_text, translated_text, status, updated_at) "
+					. 'VALUES (%s, %s, %d, %s, %s, %s, %d, %s) '
+					. 'ON DUPLICATE KEY UPDATE '
+					. 'post_id = IF(status >= 2, post_id, IF(post_id > 0, post_id, VALUES(post_id))), '
+					. 'ctx = IF(status >= 2, ctx, VALUES(ctx)), '
+					. "source_text = IF(status >= 2, source_text, IF(source_text = '' OR LEFT(source_text, 6) = '[hash:', VALUES(source_text), source_text)), "
+					. 'translated_text = IF(status >= 2, translated_text, VALUES(translated_text)), '
+					. 'updated_at = IF(status >= 2, updated_at, VALUES(updated_at)), '
+					. 'status = IF(status >= 2, status, GREATEST(status, VALUES(status)))';
+			}
+
+			$qRes = $wpdb->query(
+				$wpdb->prepare(
+					$sql, // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+					$lang,
+					$hash,
+					$post_id,
+					$row['ctx'],
+					$row['src'],
+					$row['dst'],
+					$rowStat,
+					$now
+				)
+			);
+			if ( false !== $qRes ) {
+				++$saved;
+			}
+		}
+
+		if ( $compileSnapshots && $saved > 0 ) {
 			self::compileSnapshot( $lang, 0 );
 		}
 
@@ -628,8 +691,14 @@ final class BundleStore {
 			if ( ! $includeCoverage && 'coverage.php' === $fn ) {
 				continue;
 			}
-			if ( @unlink( $f->getRealPath() ) ) {
-				++$count;
+			$realPath = $f->getRealPath();
+			if ( false !== $realPath ) {
+				if ( function_exists( 'opcache_invalidate' ) ) {
+					@opcache_invalidate( $realPath, true );
+				}
+				if ( @unlink( $realPath ) ) {
+					++$count;
+				}
 			}
 		}
 		if ( $includeCoverage ) {
@@ -659,7 +728,7 @@ final class BundleStore {
 
 		$flushed    = 0;
 		$recompiled = 0;
-		$segTbl     = is_object( $wpdb ) ? $wpdb->prefix . 'evot_segments' : '';
+		$mediaTbl   = is_object( $wpdb ) ? $wpdb->prefix . 'evot_media_map' : '';
 
 		foreach ( $langs as $lc ) {
 			$flushed += self::flushCompiledSnapshots( $lc, false );
@@ -667,17 +736,17 @@ final class BundleStore {
 			self::compileMediaSnapshot( $lc, 0 );
 			++$recompiled;
 
-			if ( is_object( $wpdb ) && '' !== $segTbl ) {
-				$pids = $wpdb->get_col(
+			if ( is_object( $wpdb ) && '' !== $mediaTbl ) {
+				$mPids = $wpdb->get_col(
 					$wpdb->prepare(
-						"SELECT DISTINCT post_id FROM {$segTbl} WHERE lang = %s AND post_id > 0 AND status >= 1",
+						"SELECT DISTINCT post_id FROM {$mediaTbl} WHERE lang = %s AND post_id > 0 AND target_url <> ''",
 						$lc
 					)
 				);
-				foreach ( (array) $pids as $pid ) {
-					$pid = (int) $pid;
-					if ( $pid > 0 ) {
-						self::compileSnapshot( $lc, $pid );
+				foreach ( (array) $mPids as $mpid ) {
+					$mpid = (int) $mpid;
+					if ( $mpid > 0 ) {
+						self::compileMediaSnapshot( $lc, $mpid );
 						++$recompiled;
 					}
 				}

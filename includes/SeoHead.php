@@ -39,6 +39,7 @@ final class SeoHead {
 		add_filter( 'wpseo_canonical', array( __CLASS__, 'filterCanonical' ), 999 );
 		add_filter( 'rank_math/opengraph/url', array( __CLASS__, 'filterCanonical' ), 999 );
 		add_filter( 'rank_math/opengraph/facebook/og_locale', array( __CLASS__, 'filterOgLocale' ), 999 );
+		add_filter( 'wpseo_locale', array( __CLASS__, 'filterOgLocale' ), 999 );
 
 		// Rank Math & WP Core XML Sitemap integration.
 		if ( Options::get( 'sitemap_multilang', 1 ) ) {
@@ -144,23 +145,24 @@ final class SeoHead {
 	 * Output `hreflang` matrix (+ `x-default`, strictly filtered by 95% Indexation Gate) and RTL typography guard.
 	 */
 	public static function emitHreflangAndRtlCss(): void {
-		if ( is_admin() || is_404() || is_search() ) {
+		if ( is_admin() ) {
 			return;
 		}
 
-		$postId = self::currentResolvedPostId();
+		$postId       = self::currentResolvedPostId();
+		$skipHreflang = is_404() || is_search();
 
-		// Skip pages explicitly marked noindex in Rank Math (e.g. `/thank-you/`).
-		if ( $postId > 0 ) {
+		// Skip hreflang (but NEVER skip RTL CSS guard!) on pages explicitly marked noindex in Rank Math (e.g. `/thank-you/`).
+		if ( ! $skipHreflang && $postId > 0 ) {
 			$rmRobots = get_post_meta( $postId, 'rank_math_robots', true );
 			if ( is_array( $rmRobots ) && in_array( 'noindex', $rmRobots, true ) ) {
-				return;
+				$skipHreflang = true;
 			}
 		}
 
 		// Q7: Only emit hreflang cluster if current request itself is indexable singular/front view (never emit hreflang on gated or untranslated archive pages!).
 		$targets = Options::targetLangs();
-		if ( Options::get( 'seo_hreflang', 1 ) && ! empty( $targets ) && ! self::isNonSingularArchiveView() && ! self::isCurrentRequestGated() ) {
+		if ( ! $skipHreflang && Options::get( 'seo_hreflang', 1 ) && ! empty( $targets ) && ! self::isNonSingularArchiveView() && ! self::isCurrentRequestGated() ) {
 			$srcLang = Router::sourceLang();
 			$srcUrl  = Router::currentSourceUrl();
 			$srcInfo = Languages::get( $srcLang );

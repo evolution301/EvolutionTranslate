@@ -118,10 +118,22 @@ final class CacheBridge {
 				// Fail-open.
 			}
 		}
+		if ( class_exists( '\\FeatherCache\\Cloudflare' ) ) {
+			try {
+				if ( method_exists( '\\FeatherCache\\Cloudflare', 'purgeAll' ) ) {
+					\FeatherCache\Cloudflare::purgeAll();
+				} elseif ( method_exists( '\\FeatherCache\\Cloudflare', 'purgeEverything' ) ) {
+					\FeatherCache\Cloudflare::purgeEverything();
+				}
+			} catch ( \Throwable $e ) {
+				// Fail-open.
+			}
+		}
 		do_action( 'litespeed_purge_all' );
 		if ( function_exists( 'wp_cache_flush' ) ) {
 			wp_cache_flush();
 		}
+		do_action( 'evot_after_purge_all' );
 	}
 
 	/**

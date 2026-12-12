@@ -1,6 +1,6 @@
 <?php
 /**
- * Self-contained portable unit & pipeline test suite for EvolutionTranslate v1.4.3.
+ * Self-contained portable unit & pipeline test suite for EvolutionTranslate v1.4.4.
  * Runs in pure PHP 7.4+ without requiring a live MySQL instance (for CI & pre-packaging gates).
  */
 
@@ -8,7 +8,7 @@ declare(strict_types=1);
 
 define( 'ABSPATH', __DIR__ . '/' );
 define( 'WP_CONTENT_DIR', sys_get_temp_dir() . '/evot_test_wp_content_' . getmypid() );
-define( 'EVOT_VERSION', '1.4.3' );
+define( 'EVOT_VERSION', '1.4.4' );
 define( 'EVOT_FILE', dirname( __DIR__ ) . '/evolution-translate.php' );
 define( 'EVOT_DIR', dirname( __DIR__ ) . '/' );
 define( 'EVOT_CACHE_DIR', WP_CONTENT_DIR . '/cache/evolution-translate/' );
@@ -850,16 +850,49 @@ if ( ! class_exists( 'WP_REST_Response' ) ) {
 	}
 }
 
+function evot_mock_wpdb_prepare( string $query, array $args ): array {
+	// Mirror real WordPress wpdb::prepare(): reject any unescaped `%` outside `%s`, `%d`, `%f`, `%i`, `%%`
+	// and validate placeholder count after unpacking a single array argument.
+	$stripped = (string) preg_replace( '/%%/', '', $query );
+	if ( 1 === preg_match( '/%(?![sdfi])/', $stripped ) ) {
+		throw new \RuntimeException( 'wpdb::prepare() received unescaped % in SQL: ' . $query );
+	}
+	$flatArgs = ( 1 === count( $args ) && is_array( $args[0] ) ) ? array_values( $args[0] ) : $args;
+	$phCount  = (int) preg_match_all( '/%[sdfi]/', $stripped );
+	if ( $phCount !== count( $flatArgs ) ) {
+		throw new \RuntimeException(
+			sprintf( 'wpdb::prepare() placeholder count (%d) != arg count (%d) in SQL: %s', $phCount, count( $flatArgs ), $query )
+		);
+	}
+	return array( 'sql' => $query, 'args' => $flatArgs );
+}
+
 $mockDb = new class() {
 	public $prefix   = 'wp_';
 	public $posts    = 'wp_posts';
 	public $queue    = array();
 	public $segments = array();
+	public $media    = array();
 	public $postsMap = array();
 	private $nextId  = 1;
 
+	public function get_col( $q ): array {
+		$sql  = is_array( $q ) ? $q['sql'] : (string) $q;
+		$args = is_array( $q ) ? $q['args'] : array();
+		if ( false !== strpos( $sql, 'evot_media_map' ) ) {
+			$pids = array();
+			foreach ( $this->media as $m ) {
+				if ( $m['lang'] === (string) ( $args[0] ?? '' ) && (int) $m['post_id'] > 0 && '' !== (string) $m['target_url'] ) {
+					$pids[ (int) $m['post_id'] ] = true;
+				}
+			}
+			return array_keys( $pids );
+		}
+		return array();
+	}
+
 	public function prepare( string $query, ...$args ): array {
-		return array( 'sql' => $query, 'args' => $args );
+		return evot_mock_wpdb_prepare( $query, $args );
 	}
 	public function get_var( $q ) {
 		$sql  = is_array( $q ) ? $q['sql'] : (string) $q;
@@ -947,6 +980,15 @@ $mockDb = new class() {
 			}
 			return array_slice( $out, 0, $limit );
 		}
+		if ( false !== strpos( $sql, 'evot_media_map' ) ) {
+			$out = array();
+			foreach ( $this->media as $m ) {
+				if ( $m['lang'] === (string) ( $args[0] ?? '' ) && (int) $m['post_id'] === (int) ( $args[1] ?? 0 ) && '' !== (string) $m['target_url'] ) {
+					$out[] = array( 'source_url' => $m['source_url'], 'target_url' => $m['target_url'] );
+				}
+			}
+			return $out;
+		}
 		if ( false !== strpos( $sql, 'evot_segments' ) ) {
 			$out = array();
 			foreach ( $this->segments as $s ) {
@@ -964,10 +1006,17 @@ $mockDb = new class() {
 					}
 					continue;
 				}
-				if ( count( $args ) >= 2 && (int) $s['post_id'] !== (int) $args[1] ) {
+				if ( false !== strpos( $sql, 'AND post_id = %d' ) && count( $args ) >= 2 && (int) $s['post_id'] !== (int) $args[1] ) {
 					continue;
 				}
-				$out[] = array( 'seg_hash' => $s['seg_hash'], 'translated_text' => $s['translated_text'] );
+				if ( false !== strpos( $sql, 'AND id > %d' ) && count( $args ) >= 2 && (int) ( $s['id'] ?? 0 ) <= (int) $args[1] ) {
+					continue;
+				}
+				$out[] = array(
+					'id'              => (int) ( $s['id'] ?? 0 ),
+					'seg_hash'        => $s['seg_hash'],
+					'translated_text' => $s['translated_text'],
+				);
 			}
 			return $out;
 		}
@@ -1006,6 +1055,106 @@ $mockDb = new class() {
 		$sql  = is_array( $q ) ? $q['sql'] : (string) $q;
 		$args = is_array( $q ) ? $q['args'] : array();
 		$cnt  = 0;
+		if ( false !== strpos( $sql, 'INSERT INTO wp_evot_media_map' ) ) {
+			$lang   = (string) ( $args[0] ?? '' );
+			$pid    = (int) ( $args[1] ?? 0 );
+			$sHash  = (string) ( $args[2] ?? '' );
+			$mType  = (string) ( $args[3] ?? 'image' );
+			$src    = (string) ( $args[4] ?? '' );
+			$dst    = (string) ( $args[5] ?? '' );
+			$nowStr = (string) ( $args[6] ?? '' );
+			foreach ( $this->media as &$m ) {
+				if ( $m['lang'] === $lang && (int) $m['post_id'] === $pid && $m['src_hash'] === $sHash ) {
+					$m['media_type'] = $mType;
+					$m['source_url'] = $src;
+					$m['target_url'] = $dst;
+					$m['updated_at'] = $nowStr;
+					return 2;
+				}
+			}
+			$this->media[] = array(
+				'id'         => $this->nextId++,
+				'lang'       => $lang,
+				'post_id'    => $pid,
+				'src_hash'   => $sHash,
+				'media_type' => $mType,
+				'source_url' => $src,
+				'target_url' => $dst,
+				'updated_at' => $nowStr,
+			);
+			return 1;
+		}
+		if ( false !== strpos( $sql, 'INSERT INTO wp_evot_segments' ) ) {
+			$lang   = (string) ( $args[0] ?? '' );
+			$hash   = (string) ( $args[1] ?? '' );
+			$pid    = (int) ( $args[2] ?? 0 );
+			$ctx    = (string) ( $args[3] ?? 'body' );
+			$src    = (string) ( $args[4] ?? '' );
+			$dst    = (string) ( $args[5] ?? '' );
+			$stat   = (int) ( $args[6] ?? 1 );
+			$nowStr = (string) ( $args[7] ?? '' );
+			$prot   = ( false !== strpos( $sql, 'IF(status >= 2,' ) );
+			foreach ( $this->segments as &$s ) {
+				if ( $s['lang'] === $lang && $s['seg_hash'] === $hash ) {
+					if ( $prot && (int) ( $s['status'] ?? 1 ) >= 2 ) {
+						return 0;
+					}
+					$s['post_id']         = ( (int) ( $s['post_id'] ?? 0 ) > 0 ) ? (int) $s['post_id'] : $pid;
+					$s['ctx']             = $ctx;
+					$curSrc               = (string) ( $s['source_text'] ?? '' );
+					if ( false !== strpos( $sql, "LEFT(source_text, 6) = '[hash:'" ) && ( '' === $curSrc || '[hash:' === substr( $curSrc, 0, 6 ) ) ) {
+						$s['source_text'] = $src;
+					}
+					$s['translated_text'] = $dst;
+					$s['status']          = $prot ? max( (int) ( $s['status'] ?? 1 ), $stat ) : $stat;
+					$s['updated_at']      = $nowStr;
+					return 2;
+				}
+			}
+			$this->segments[] = array(
+				'id'              => $this->nextId++,
+				'lang'            => $lang,
+				'seg_hash'        => $hash,
+				'post_id'         => $pid,
+				'ctx'             => $ctx,
+				'source_text'     => $src,
+				'translated_text' => $dst,
+				'status'          => $stat,
+				'updated_at'      => $nowStr,
+			);
+			return 1;
+		}
+		if ( false !== strpos( $sql, 'INSERT INTO wp_evot_queue' ) ) {
+			$pid    = (int) ( $args[0] ?? 0 );
+			$lang   = (string) ( $args[1] ?? '' );
+			$reason = (string) ( $args[2] ?? 'manual' );
+			$sHash  = (string) ( $args[3] ?? '' );
+			$nowStr = (string) ( $args[4] ?? '' );
+			foreach ( $this->queue as &$r ) {
+				if ( (int) $r['post_id'] === $pid && $r['lang'] === $lang ) {
+					$r['reason']      = $reason;
+					$r['source_hash'] = $sHash;
+					$r['status']      = 'pending';
+					$r['attempts']    = 0;
+					$r['last_error']  = null;
+					$r['updated_at']  = $nowStr;
+					return 2;
+				}
+			}
+			$this->queue[] = array(
+				'id'          => $this->nextId++,
+				'post_id'     => $pid,
+				'lang'        => $lang,
+				'reason'      => $reason,
+				'source_hash' => $sHash,
+				'status'      => 'pending',
+				'attempts'    => 0,
+				'last_error'  => null,
+				'created_at'  => $nowStr,
+				'updated_at'  => $nowStr,
+			);
+			return 1;
+		}
 		if ( false !== strpos( $sql, 'DELETE FROM wp_evot_queue' ) ) {
 			$pid = (int) $args[0];
 			foreach ( $this->queue as $k => $r ) {
@@ -1141,6 +1290,9 @@ evot_assert( 'done' === $row901EsStatus, 'v1.1.0 completed push marks wp_evot_qu
 $GLOBALS['_evot_mock_http_body'] = '';
 if ( ! function_exists( 'wp_remote_get' ) ) {
 	function wp_remote_get( string $url, array $args = array() ): array {
+		if ( isset( $GLOBALS['_evot_mock_get_count'] ) ) {
+			++$GLOBALS['_evot_mock_get_count'];
+		}
 		return array( 'code' => 200, 'body' => (string) $GLOBALS['_evot_mock_http_body'] );
 	}
 }
@@ -2177,7 +2329,7 @@ $mockDbV14 = new class {
 	public $posts    = 'wp_posts';
 	public $queue    = array();
 	private $nextId  = 1;
-	public function prepare( string $q, ...$a ): array { return array( 'sql' => $q, 'args' => $a ); }
+	public function prepare( string $q, ...$a ): array { return evot_mock_wpdb_prepare( $q, $a ); }
 	public function get_results( $q, $output = ARRAY_A ): array { return array(); }
 	public function get_var( $q ) {
 		$sql  = is_array( $q ) ? $q['sql'] : (string) $q;
@@ -2202,6 +2354,42 @@ $mockDbV14 = new class {
 				$r = array_merge( $r, $d );
 				return 1;
 			}
+		}
+		return 0;
+	}
+	public function query( $q ): int {
+		$sql  = is_array( $q ) ? $q['sql'] : (string) $q;
+		$args = is_array( $q ) ? $q['args'] : array();
+		if ( false !== strpos( $sql, 'INSERT INTO wp_evot_queue' ) ) {
+			$pid    = (int) ( $args[0] ?? 0 );
+			$lang   = (string) ( $args[1] ?? '' );
+			$reason = (string) ( $args[2] ?? 'manual' );
+			$sHash  = (string) ( $args[3] ?? '' );
+			$nowStr = (string) ( $args[4] ?? '' );
+			foreach ( $this->queue as &$r ) {
+				if ( (int) $r['post_id'] === $pid && $r['lang'] === $lang ) {
+					$r['reason']      = $reason;
+					$r['source_hash'] = $sHash;
+					$r['status']      = 'pending';
+					$r['attempts']    = 0;
+					$r['last_error']  = null;
+					$r['updated_at']  = $nowStr;
+					return 2;
+				}
+			}
+			$this->queue[] = array(
+				'id'          => $this->nextId++,
+				'post_id'     => $pid,
+				'lang'        => $lang,
+				'reason'      => $reason,
+				'source_hash' => $sHash,
+				'status'      => 'pending',
+				'attempts'    => 0,
+				'last_error'  => null,
+				'created_at'  => $nowStr,
+				'updated_at'  => $nowStr,
+			);
+			return 1;
 		}
 		return 0;
 	}
@@ -2504,6 +2692,795 @@ evot_assert( 0 === (int) $stRepaired['class_a_pages'] && 0 === (int) $stRepaired
 evot_assert( false !== strpos( $adminSrc142, 'if ( $auResolved && ! $auIsRunning )' ) && false !== strpos( $adminSrc142, 'elseif ( ! empty( $auFindingsA ) && $auClassA > 0 )' ), 'v1.4.2 Admin never renders stale Class-A table once resolved_at is set' );
 evot_assert( false !== strpos( $adminSrc142, '<details class="evos-mt-14" id="evotAuditClassBWrap"' ) && false !== strpos( $adminSrc142, '全站无未译内容' ), 'v1.4.3 Admin collapses Class-B hints inside <details> and shows clean green status when Class-A is 0' );
 evot_assert( false !== strpos( $jsSrc142, "startAuditPoller(2000)" ) && false !== strpos( $jsSrc142, "setTimeout(tickStep, 2000)" ), 'v1.4.3 admin.js auto-polls /audit/tick every 2s whenever Dashboard opens in running state' );
+
+// =========================================================================
+// Test 35: v1.4.4 Fetch Diagnostics, Read-Only `/batches`, `POST /recheck`, Anti-Deadlock & Identity Verification.
+// =========================================================================
+// 35a. Fetch failure exposes fetch_ok=false, fetch_source='failed', coverage_pct=null (NEVER fake 0) & preserves stored gate.
+\EvolutionTranslate\Options::patch( array( 'target_langs' => array( 'es', 'ar' ), 'fetch_timeout' => 45 ) );
+evot_assert( 45 === (int) \EvolutionTranslate\Options::get( 'fetch_timeout' ), 'v1.4.4 Options preserves configurable fetch_timeout (10..120s)' );
+$sanFt = \EvolutionTranslate\Options::sanitize( array( 'fetch_timeout' => 999 ) );
+evot_assert( 120 === (int) $sanFt['fetch_timeout'], 'v1.4.4 Options clamps fetch_timeout to max 120s' );
+
+$prevMockBody4831 = $GLOBALS['_evot_mock_http_body'] ?? '';
+$GLOBALS['_evot_mock_http_body'] = '';
+\EvolutionTranslate\BundleStore::updateCoverage( 'es', 4831, 100.0 );
+$failBundle = \EvolutionTranslate\DomExtractor::extractBundle( 4831, 'https://example.com/product/sofa-4831/', array( 'es' ), '', true );
+evot_assert( false === $failBundle['fetch_ok'] && 'failed' === $failBundle['fetch_source'] && false === $failBundle['coverage_written'], 'v1.4.4 failed fetch reports fetch_ok=false, fetch_source=failed, coverage_written=false' );
+evot_assert( null === $failBundle['lang_status']['es']['coverage_pct'] && true === $failBundle['lang_status']['es']['stale'], 'v1.4.4 total=0 returns coverage_pct=null and stale=true instead of fake 0%' );
+evot_assert( 100.0 === (float) $failBundle['lang_status']['es']['stored_coverage_pct'] && true === $failBundle['lang_status']['es']['indexable'], 'v1.4.4 failed fetch preserves stored 100% coverage and indexable=true gate' );
+evot_assert( 0 === $failBundle['lang_status']['es']['total_segments'] && 0 === $failBundle['lang_status']['es']['translated_segments'], 'v1.4.4 exposes total_segments and translated_segments aliases' );
+
+// 35a2. Degraded local_fallback (when remote fetch fails on Elementor/heavy page) sets fetch_ok=false and NEVER downgrades stored coverage.
+$GLOBALS['_evot_mock_post_objects'][4834] = (object) array(
+	'ID'           => 4834,
+	'post_title'   => 'Elementor Sofa Page',
+	'post_content' => '<p>Minimal fallback excerpt only</p>',
+	'post_status'  => 'publish',
+);
+\EvolutionTranslate\BundleStore::updateCoverage( 'es', 4834, 100.0 );
+$fbBundle = \EvolutionTranslate\DomExtractor::extractBundle( 4834, 'https://example.com/product/sofa-4834/', array( 'es' ), '', true );
+evot_assert( false === $fbBundle['fetch_ok'] && 'local_fallback' === $fbBundle['fetch_source'] && false === $fbBundle['coverage_written'], 'v1.4.4 local_fallback reports fetch_ok=false and refuses to overwrite coverage.php' );
+evot_assert( 100.0 === \EvolutionTranslate\BundleStore::getCoverage( 'es', 4834 ), 'v1.4.4 local_fallback preserves stored 100% coverage' );
+unset( $GLOBALS['_evot_mock_post_objects'][4834] );
+
+// 35b. `/batches` is strictly read-only by default (`recheck=0` never overwrites coverage.php), while `POST /recheck` persists coverage.
+\EvolutionTranslate\BundleStore::updateCoverage( 'es', 4832, 100.0 );
+$untranslatedHtml4832 = '<html><body><h1>Untranslated Heavy Elementor Product</h1><p>Brand new untranslated specification sentence.</p></body></html>';
+$roResp = \EvolutionTranslate\Rest::getBatches(
+	new WP_REST_Request(
+		array( 'post_id' => 4832, 'lang' => 'es', 'raw_html' => $untranslatedHtml4832 ),
+		array()
+	)
+);
+$roData = $roResp->get_data();
+evot_assert( false === ( $roData['recheck'] ?? true ) && false === ( $roData['only_dirty'] ?? true ), 'v1.4.4 single-post /batches defaults to recheck=false and only_dirty=false' );
+evot_assert( 1 === (int) $roData['count'] && false === ( $roData['bundles'][0]['coverage_written'] ?? true ), 'v1.4.4 default /batches does NOT write coverage.php' );
+evot_assert( 100.0 === \EvolutionTranslate\BundleStore::getCoverage( 'es', 4832 ), 'v1.4.4 read-only /batches leaves persisted coverage.php untouched at 100%' );
+
+$recheckResp = \EvolutionTranslate\Rest::postRecheck(
+	new WP_REST_Request(
+		array( 'post_id' => 4832, 'lang' => 'es', 'source_html' => $untranslatedHtml4832 )
+	)
+);
+$recheckData = $recheckResp->get_data();
+evot_assert( 200 === $recheckResp->get_status() && true === $recheckData['fetch_ok'] && 'raw_html' === $recheckData['fetch_source'] && true === $recheckData['coverage_written'], 'v1.4.4 POST /recheck accepts source_html and writes deterministic coverage' );
+evot_assert( 0.0 === \EvolutionTranslate\BundleStore::getCoverage( 'es', 4832 ), 'v1.4.4 POST /recheck updates coverage.php accurately' );
+
+// 35c. Anti-deadlock: `only_dirty=1` on fetch-failed post returns explicit `reason='fetch_failed'` & populated `failed_posts`.
+$deadlockResp = \EvolutionTranslate\Rest::getBatches(
+	new WP_REST_Request( array(), array( 'post_id' => 4831, 'lang' => 'es', 'only_dirty' => '1' ) )
+);
+$deadlockData = $deadlockResp->get_data();
+evot_assert( 0 === (int) $deadlockData['count'] && 'fetch_failed' === ( $deadlockData['reason'] ?? '' ) && 1 === count( $deadlockData['failed_posts'] ?? array() ), 'v1.4.4 /batches with only_dirty=1 exposes reason=fetch_failed and failed_posts instead of silent empty array' );
+evot_assert( ! empty( $deadlockData['limit_note'] ) && 5 === (int) ( $deadlockData['bundle_limit'] ?? 0 ), 'v1.4.4 /batches documents bundle_limit semantics cleanly' );
+
+// 35d. Loopback identity verification catches wrong-vhost, homepage redirect, and wrong postid body class.
+evot_assert( true === \EvolutionTranslate\DomExtractor::verifyFetchedIdentity( '<html><head><link rel="canonical" href="https://example.com/product/sofa-6118/"></head><body class="single postid-6118"><h1>Sofa</h1></body></html>', 6118, 'https://example.com/product/sofa-6118/' ), 'v1.4.4 verifyFetchedIdentity accepts matching host, canonical path, and postid' );
+evot_assert( false === \EvolutionTranslate\DomExtractor::verifyFetchedIdentity( '<html><head><link rel="canonical" href="https://other-vhost.example.net/product/sofa-6118/"></head><body><h1>Wrong Vhost</h1></body></html>', 6118, 'https://example.com/product/sofa-6118/' ), 'v1.4.4 verifyFetchedIdentity rejects wrong-vhost canonical host' );
+evot_assert( false === \EvolutionTranslate\DomExtractor::verifyFetchedIdentity( '<html><head><link rel="canonical" href="https://example.com/"></head><body class="home"><h1>Homepage</h1></body></html>', 6118, 'https://example.com/product/sofa-6118/' ), 'v1.4.4 verifyFetchedIdentity rejects non-home post silently redirected to homepage' );
+evot_assert( false === \EvolutionTranslate\DomExtractor::verifyFetchedIdentity( '<html><head></head><body class="single postid-9999"><h1>Wrong Post</h1></body></html>', 6118, 'https://example.com/product/sofa-6118/' ), 'v1.4.4 verifyFetchedIdentity rejects mismatched postid in body class' );
+
+// 35e. Suspicious >50% segment drop guard preserves stored coverage on degraded network fetch.
+$GLOBALS['_evot_mock_post_meta'][4833]['_evot_last_total_segments'] = 200;
+\EvolutionTranslate\BundleStore::updateCoverage( 'es', 4833, 100.0 );
+$GLOBALS['_evot_mock_http_body'] = '<!doctype html><html><body><h1>Partial Shell Only</h1><p>Only two segments loaded.</p></body></html>';
+$dropBundle = \EvolutionTranslate\DomExtractor::extractBundle( 4833, 'https://example.com/product/sofa-4833/', array( 'es' ), '', true );
+evot_assert( true === ( $dropBundle['suspicious_drop'] ?? false ) && false === ( $dropBundle['coverage_written'] ?? true ), 'v1.4.4 >50% segment drop triggers suspicious_drop=true and blocks coverage downgrade' );
+evot_assert( 100.0 === \EvolutionTranslate\BundleStore::getCoverage( 'es', 4833 ), 'v1.4.4 suspicious drop preserves stored 100% coverage' );
+$GLOBALS['_evot_mock_http_body'] = $prevMockBody4831;
+
+// Verify route wiring for POST /recheck and GET/POST /batches.
+$restSrc144 = (string) file_get_contents( EVOT_DIR . 'includes/Rest.php' );
+evot_assert( false !== strpos( $restSrc144, "'/recheck'" ) && false !== strpos( $restSrc144, "array( 'GET', 'POST' )" ), 'v1.4.4 Rest registers POST /recheck and GET/POST /batches behind $auth' );
+
+// =========================================================================
+// Test 36: v1.4.4 Deep P0/P1 Bug Fixes & O1-O4 Performance Optimization Regressions
+// =========================================================================
+// 36a. B1 + N11 + N8: Tab 4 seo_translate_meta checkbox, empty target_langs/auto_translate_types form persistence,
+//      form submit rollback snapshot, plain-text ampersand preservation (H&M), fetch_timeout & trust_cloudflare_ip UI.
+$adminSrc144 = (string) file_get_contents( EVOT_DIR . 'includes/Admin.php' );
+evot_assert( false !== strpos( $adminSrc144, '[seo_translate_meta]' ), 'B1: Admin Tab 4 renders seo_translate_meta checkbox matching _evot_tab_fields' );
+evot_assert( false !== strpos( $adminSrc144, '[fetch_timeout]' ) && false !== strpos( $adminSrc144, '[trust_cloudflare_ip]' ), 'B1/N10: Admin UI exposes fetch_timeout and trust_cloudflare_ip controls' );
+evot_assert( false !== strpos( $adminSrc144, '体检中心（v1.4.4）' ), 'B1: Admin Audit card version label updated to v1.4.4' );
+
+\EvolutionTranslate\Options::patch( array( 'target_langs' => array( 'es', 'fr' ), 'auto_translate_types' => array( 'post', 'page' ), 'seo_translate_meta' => 1 ) );
+$formSaveEmpty = \EvolutionTranslate\Options::sanitize(
+	array(
+		'_evot_form_submit' => '1',
+		'_evot_tab_fields'  => array( 'target_langs', 'auto_translate_types', 'seo_translate_meta' ),
+		'seo_translate_meta' => '1',
+		'brand_context'     => 'H&M & R&D bespoke furniture <script>alert(1)</script>',
+		'protected_terms'   => "H&M\nAT&T",
+	)
+);
+evot_assert( array() === $formSaveEmpty['target_langs'], 'N11: Unchecking all target_langs on form submit persists empty array' );
+evot_assert( array() === $formSaveEmpty['auto_translate_types'], 'N11: Unchecking all auto_translate_types on form submit persists empty array' );
+evot_assert( 1 === (int) $formSaveEmpty['seo_translate_meta'], 'B1: Checked seo_translate_meta stays 1 on Tab 4 submit' );
+evot_assert( 'H&M & R&D bespoke furniture alert(1)' === $formSaveEmpty['brand_context'] && false !== strpos( $formSaveEmpty['protected_terms'], 'H&M' ) && false === strpos( $formSaveEmpty['protected_terms'], '&amp;' ), 'N8: Plain-text textarea sanitization preserves & (H&M) without HTML entity corruption' );
+$snapAfterForm = get_option( \EvolutionTranslate\Options::SNAPSHOT_OPT, array() );
+evot_assert( is_array( $snapAfterForm ) && array( 'es', 'fr' ) === ( $snapAfterForm['target_langs'] ?? array() ), 'N11: Form submit via Options::sanitize records rollback snapshot' );
+\EvolutionTranslate\Options::patch( array( 'target_langs' => array( 'es', 'ar' ), 'auto_translate_types' => array( 'post', 'page' ) ) );
+
+// 36b. A1: suspicious_drop sets fetch_ok=false on bundle & lang_status; POST /recheck force=true overrides baseline.
+$GLOBALS['_evot_mock_post_meta'][4835]['_evot_last_total_segments'] = 200;
+\EvolutionTranslate\BundleStore::updateCoverage( 'es', 4835, 100.0 );
+$GLOBALS['_evot_mock_http_body'] = '<!doctype html><html><body><h1>Trimmed Page</h1><p>Two segments only.</p></body></html>';
+$dropA1 = \EvolutionTranslate\DomExtractor::extractBundle( 4835, 'https://example.com/trimmed/', array( 'es' ), '', true );
+evot_assert( true === $dropA1['suspicious_drop'] && false === $dropA1['fetch_ok'] && false === $dropA1['lang_status']['es']['fetch_ok'], 'A1: suspicious_drop sets fetch_ok=false on bundle and lang_status' );
+$forceRecheckResp = \EvolutionTranslate\Rest::postRecheck( new WP_REST_Request( array( 'post_id' => 4835, 'lang' => 'es', 'force' => true ) ) );
+$forceRecheckData = $forceRecheckResp->get_data();
+evot_assert( 200 === $forceRecheckResp->get_status() && true === $forceRecheckData['fetch_ok'] && false === $forceRecheckData['suspicious_drop'] && true === $forceRecheckData['coverage_written'], 'A1: POST /recheck with force=true intentionally updates coverage after >50% page trim' );
+evot_assert( 2 === (int) get_post_meta( 4835, '_evot_last_total_segments', true ), 'A1: POST /recheck with force=true updates _evot_last_total_segments baseline' );
+
+// 36c. N4: Failed homepage fetch must NOT inject js_ui strings to fabricate total>0 / fake coverage_pct=0.
+\EvolutionTranslate\FormBridge::clearJsStrings();
+\EvolutionTranslate\FormBridge::registerJsStrings( 'drawer', array( 'Selected {count} items', 'Clear Selection' ) );
+$GLOBALS['_evot_mock_http_body'] = '';
+\EvolutionTranslate\BundleStore::updateCoverage( 'es', 10, 100.0 );
+$homeFailJs = \EvolutionTranslate\DomExtractor::extractBundle( 0, '', array( 'es' ), '', true );
+evot_assert( false === $homeFailJs['fetch_ok'] && 0 === (int) $homeFailJs['lang_status']['es']['total'] && null === $homeFailJs['lang_status']['es']['coverage_pct'] && true === $homeFailJs['lang_status']['es']['stale'], 'N4: Failed homepage fetch does NOT inject js_ui strings or fabricate coverage_pct=0' );
+\EvolutionTranslate\FormBridge::clearJsStrings();
+
+// 36d. A2 + N2: QueueWorker::processTick rejects local_fallback before LLM/already_100pct; N2 never clears queue on indexation_gate_pct=0 or 95.2% with dirty_count>0.
+$GLOBALS['wpdb'] = $mockDb;
+\EvolutionTranslate\Options::patch( array( 'target_langs' => array( 'es' ), 'llm_preset' => 'deepseek', 'llm_base_url' => 'https://api.deepseek.com/v1', 'llm_api_key' => 'evot-mock-a2-key', 'indexation_gate_pct' => 95 ) );
+$GLOBALS['_evot_mock_post_objects'][4840] = (object) array( 'ID' => 4840, 'post_status' => 'publish', 'post_type' => 'page', 'post_title' => 'Stub Page', 'post_content' => '<p>Stub body text only.</p>' );
+$mockDb->postsMap[4840] = array( 'post_status' => 'publish', 'post_type' => 'page', 'post_title' => 'Stub Page' );
+$mockDb->queue          = array(
+	array( 'id' => 840, 'post_id' => 4840, 'lang' => 'es', 'reason' => 'publish', 'status' => 'pending', 'attempts' => 0, 'updated_at' => '2026-12-09 01:00:00' ),
+);
+$GLOBALS['_evot_mock_http_body']  = '';
+$GLOBALS['_evot_mock_http_calls'] = array();
+$tickFb = \EvolutionTranslate\QueueWorker::processTick( 1 );
+evot_assert( 0 === (int) $tickFb['processed'] && 0 === count( $GLOBALS['_evot_mock_http_calls'] ), 'A2: processTick makes 0 LLM calls on local_fallback HTML stub' );
+evot_assert( 'failed' === $mockDb->queue[0]['status'] && false !== strpos( (string) ( $mockDb->queue[0]['last_error'] ?? '' ), 'local_fallback' ), 'A2: processTick marks local_fallback row failed instead of done/translating stub' );
+
+// N2: indexation_gate_pct = 0 MUST NOT mark 0%-translated page done on POST /recheck or POST /push!
+\EvolutionTranslate\Options::patch( array( 'indexation_gate_pct' => 0 ) );
+$mockDb->queue = array(
+	array( 'id' => 841, 'post_id' => 4841, 'lang' => 'es', 'reason' => 'publish', 'status' => 'pending', 'attempts' => 0, 'updated_at' => '2026-12-09 01:00:00' ),
+);
+$mockDb->postsMap[4841] = array( 'post_status' => 'publish', 'post_type' => 'page', 'post_title' => 'Gate Zero Page' );
+$n2Html = '<!doctype html><html><body><h1>Zero Gate Title</h1><p>Alpha one</p><p>Beta two</p><p>Gamma three</p></body></html>';
+\EvolutionTranslate\Rest::postRecheck( new WP_REST_Request( array( 'post_id' => 4841, 'lang' => 'es', 'raw_html' => $n2Html ) ) );
+evot_assert( 'pending' === $mockDb->queue[0]['status'], 'N2: POST /recheck does NOT clear queue when indexation_gate_pct=0 and dirty_count>0' );
+\EvolutionTranslate\Rest::postPush( new WP_REST_Request( array( 'lang' => 'es', 'post_id' => 4841, 'raw_html' => $n2Html, 'segments' => array( array( 'source' => 'Zero Gate Title', 'translated' => 'Título', 'ctx' => 'body' ) ) ) ) );
+evot_assert( 'pending' === $mockDb->queue[0]['status'], 'N2: POST /push does NOT clear queue when indexation_gate_pct=0 and dirty_count>0' );
+\EvolutionTranslate\Options::patch( array( 'indexation_gate_pct' => 95 ) );
+
+// 36e. A3 + C1: verifyFetchedIdentity rejects 404/Cloudflare/wp-login, confirms custom canonical via body postid-N, decodes UTF-8 slugs.
+evot_assert( false === \EvolutionTranslate\DomExtractor::verifyFetchedIdentity( '<html><body class="error404"><h1>Not Found</h1></body></html>', 42, 'https://example.com/about/' ), 'A3: verifyFetchedIdentity rejects error404 body class' );
+evot_assert( false === \EvolutionTranslate\DomExtractor::verifyFetchedIdentity( '<html><head><title>Just a moment...</title></head><body><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script></body></html>', 42, 'https://example.com/about/' ), 'A3: verifyFetchedIdentity rejects Cloudflare challenge page' );
+evot_assert( false === \EvolutionTranslate\DomExtractor::verifyFetchedIdentity( '<html><body><form id="loginform" action="https://example.com/wp-login.php"></form></body></html>', 42, 'https://example.com/about/' ), 'A3: verifyFetchedIdentity rejects wp-login wall' );
+evot_assert( true === \EvolutionTranslate\DomExtractor::verifyFetchedIdentity( '<html><head><link rel="canonical" href="https://example.com/custom-pillar/"></head><body class="page-id-42"><h1>Variant</h1></body></html>', 42, 'https://example.com/variant-page/' ), 'A3: verifyFetchedIdentity trusts matching page-id-42 even with custom same-host Rank Math canonical' );
+evot_assert( false === \EvolutionTranslate\DomExtractor::verifyFetchedIdentity( '<html><head><link rel="canonical" href="https://evil-vhost.example.net/custom-pillar/"></head><body class="page-id-42"><h1>Wrong Vhost</h1></body></html>', 42, 'https://example.com/variant-page/' ), 'A3: verifyFetchedIdentity still rejects wrong vhost even if page-id matches' );
+evot_assert( true === \EvolutionTranslate\DomExtractor::verifyFetchedIdentity( '<html><head><link rel="canonical" href="https://example.com/product/café/"></head><body><h1>Café</h1></body></html>', 0, 'https://example.com/product/caf%C3%A9/' ), 'A3: verifyFetchedIdentity normalizes percent-encoded UTF-8 slugs with rawurldecode' );
+
+// C1: Tier 2 public fetch also enforces verifyFetchedIdentity (rejects Cloudflare challenge on public fallback).
+$GLOBALS['_evot_mock_http_body'] = '<html><head><title>Just a moment...</title></head><body>Checking browser</body></html>';
+$cfDet = \EvolutionTranslate\DomExtractor::fetchSourceHtmlDetailed( 'https://example.com/about/', 42 );
+evot_assert( false === $cfDet['ok'] && false !== strpos( $cfDet['error'], 'public: identity mismatch' ), 'C1: Tier 2 public fetch enforces verifyFetchedIdentity and rejects challenge page' );
+
+// 36f. A5 + C2: Elementor & large-baseline pages skip recalcPostCoverageLocal; expanded fingerprint catches excerpt/_elementor_data.
+$elPostId = 4850;
+$GLOBALS['_evot_mock_post_meta'][ $elPostId ] = array(
+	'_elementor_edit_mode'      => 'builder',
+	'_evot_last_total_segments' => 150,
+	'_elementor_data'           => '[{"elType":"section","title":"Initial Hero"}]',
+);
+\EvolutionTranslate\BundleStore::updateCoverage( 'es', $elPostId, 100.0 );
+$elPost = (object) array( 'ID' => $elPostId, 'post_status' => 'publish', 'post_type' => 'page', 'post_title' => 'Elementor Landing', 'post_excerpt' => 'Excerpt v1', 'post_content' => '<p>Short stub content</p>' );
+evot_assert( array() === \EvolutionTranslate\DomExtractor::recalcPostCoverageLocal( $elPost, array( 'es' ) ), 'A5: recalcPostCoverageLocal skips Elementor builder pages' );
+evot_assert( 100.0 === \EvolutionTranslate\BundleStore::getCoverage( 'es', $elPostId ) && 150 === (int) get_post_meta( $elPostId, '_evot_last_total_segments', true ), 'A5: Elementor page retains stored coverage and full-page baseline' );
+
+$mockDb->queue = array();
+\EvolutionTranslate\QueueWorker::onSavePost( $elPostId, $elPost, true );
+$fpFirst = (string) get_post_meta( $elPostId, '_evot_content_hash', true );
+$GLOBALS['_evot_mock_post_meta'][ $elPostId ]['_elementor_data'] = '[{"elType":"section","title":"Updated Hero 2026"}]';
+$mockDb->queue = array();
+$fakeElDoc = new class( $elPostId ) {
+	private $id;
+	public function __construct( int $id ) { $this->id = $id; }
+	public function get_main_id(): int { return $this->id; }
+};
+$GLOBALS['_evot_mock_post_objects'][ $elPostId ] = $elPost;
+\EvolutionTranslate\QueueWorker::onElementorAfterSave( $fakeElDoc );
+$fpSecond = (string) get_post_meta( $elPostId, '_evot_content_hash', true );
+evot_assert( $fpFirst !== $fpSecond && count( $mockDb->queue ) >= 1, 'C2: onElementorAfterSave detects _elementor_data change and enqueues page' );
+
+// 36g. A4 + N9: UpgradeAuditor preserves suspicious_drop, records failed_urls, breaks sync lock spin, protects blog-home post_id=0.
+$GLOBALS['_evot_mock_post_meta'][4860]['_evot_last_total_segments'] = 200;
+\EvolutionTranslate\BundleStore::updateCoverage( 'es', 4860, 100.0 );
+$GLOBALS['_evot_mock_http_body'] = '<!doctype html><html><body><h1>Shell Only</h1><p>Just two lines.</p></body></html>';
+update_option(
+	\EvolutionTranslate\UpgradeAuditor::STATE_OPT,
+	array(
+		'status'        => 'running',
+		'mode'          => 'manual',
+		'from_version'  => '1.4.3',
+		'to_version'    => '1.4.4',
+		'cursor'        => 0,
+		'total_targets' => 1,
+		'scanned'       => 0,
+		'queue_ids'     => array( 4860 ),
+		'findings_a'    => array(),
+		'findings_b'    => array(),
+	),
+	false
+);
+$auditDropSt = \EvolutionTranslate\UpgradeAuditor::runTick();
+evot_assert( 1 === (int) ( $auditDropSt['fetch_failed_count'] ?? 0 ) && 1 === count( (array) ( $auditDropSt['failed_urls'] ?? array() ) ), 'A4: UpgradeAuditor respects suspicious_drop and records fetch_failed_count & failed_urls' );
+evot_assert( 100.0 === \EvolutionTranslate\BundleStore::getCoverage( 'es', 4860 ), 'A4: UpgradeAuditor preserves stored 100% coverage on suspicious_drop' );
+
+// N9: Sync lock spin guard in startManualAudit.
+set_transient( \EvolutionTranslate\UpgradeAuditor::LOCK_KEY, 1, 120 );
+$syncLockedRes = \EvolutionTranslate\UpgradeAuditor::startManualAudit( false, true, false );
+evot_assert( true === $syncLockedRes['ok'] && 'running' === ( $syncLockedRes['state']['status'] ?? '' ) && 0 === (int) ( $syncLockedRes['state']['scanned'] ?? -1 ), 'N9: startManualAudit(sync=true) exits cleanly without 60x spin when lock is active' );
+delete_transient( \EvolutionTranslate\UpgradeAuditor::LOCK_KEY );
+
+// N9: Blog-home post_id=0 finding stays in findings_a while coverage[0] < gate, clears once coverage[0] = 100.
+$GLOBALS['_evot_mock_options']['page_on_front'] = 0;
+\EvolutionTranslate\BundleStore::updateCoverage( 'es', 0, 20.0 );
+update_option(
+	\EvolutionTranslate\UpgradeAuditor::STATE_OPT,
+	array(
+		'status'                 => 'done',
+		'class_a_pages'          => 1,
+		'class_a_dirty_segments' => 4,
+		'findings_a'             => array(
+			array( 'post_id' => 0, 'title' => 'Homepage', 'url' => 'https://example.com/', 'langs' => array( 'es' ), 'dirty_count' => 4, 'min_coverage' => 20.0, 'enqueued' => false ),
+		),
+		'resolved_at'            => 0,
+	),
+	false
+);
+\EvolutionTranslate\UpgradeAuditor::markAutoRepairedIfClean();
+evot_assert( 1 === (int) \EvolutionTranslate\UpgradeAuditor::getState()['class_a_pages'], 'N9: markAutoRepairedIfClean does NOT prematurely clear untranslated blog-home post_id=0' );
+\EvolutionTranslate\BundleStore::updateCoverage( 'es', 0, 100.0 );
+\EvolutionTranslate\UpgradeAuditor::markAutoRepairedIfClean();
+evot_assert( 0 === (int) \EvolutionTranslate\UpgradeAuditor::getState()['class_a_pages'] && ! empty( \EvolutionTranslate\UpgradeAuditor::getState()['resolved_at'] ), 'N9: markAutoRepairedIfClean resolves blog-home post_id=0 once coverage reaches gate' );
+$GLOBALS['_evot_mock_options']['page_on_front'] = 10;
+
+// 36h. A6 + N6: Boolean query parsing (`only_dirty=false`, `recheck=false`), POST /push validation errors, resolved static front page.
+$boolResp = \EvolutionTranslate\Rest::getBatches( new WP_REST_Request( array(), array( 'post_id' => 4832, 'lang' => 'es', 'only_dirty' => 'false', 'recheck' => 'false' ) ) );
+$boolData = $boolResp->get_data();
+evot_assert( false === $boolData['only_dirty'] && false === $boolData['recheck'], 'A6: String query params only_dirty=false and recheck=false parse as boolean false' );
+
+$badPushLang = \EvolutionTranslate\Rest::postPush( new WP_REST_Request( array( 'lang' => 'zz', 'post_id' => 4832, 'segments' => array( array( 'source' => 'Hi', 'translated' => 'Hola' ) ) ) ) );
+evot_assert( 400 === $badPushLang->get_status() && false === $badPushLang->get_data()['ok'], 'A6: POST /push returns HTTP 400 on unknown lang' );
+$badPushSrc = \EvolutionTranslate\Rest::postPush( new WP_REST_Request( array( 'lang' => 'en', 'post_id' => 4832, 'segments' => array( array( 'source' => 'Hi', 'translated' => 'Hi' ) ) ) ) );
+evot_assert( 400 === $badPushSrc->get_status() && false === $badPushSrc->get_data()['ok'], 'A6: POST /push returns HTTP 400 when lang === source_lang' );
+$badPushEmpty = \EvolutionTranslate\Rest::postPush( new WP_REST_Request( array( 'lang' => 'es', 'post_id' => 4832, 'segments' => array() ) ) );
+evot_assert( 400 === $badPushEmpty->get_status() && false === $badPushEmpty->get_data()['ok'], 'A6: POST /push returns HTTP 400 on empty segments' );
+
+// 36i. N1 + B5: Unclosed child tag inside data-no-translate, <script> with "<body" in <head>, compound block inside data-no-translate/<pre>, media override with $100 & data-src.
+$n1Html = '<!doctype html><html><head><title>N1 Test</title><script>var s="<body class=fake>";</script></head><body>'
+	. '<div data-no-translate="1"><p>Unclosed paragraph inside no-trans</div>'
+	. '<div data-no-translate="1"><p>Protected <strong>compound block</strong> inside no-trans</p></div>'
+	. '<pre><p>Code <strong>compound</strong> example</p></pre>'
+	. '<p>Must Be Translated After Unclosed Child</p>'
+	. '<img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" data-src="https://example.com/img-en.webp" alt="Hero Photo">'
+	. '</body></html>';
+$n1Segs = \EvolutionTranslate\DomExtractor::scanHtmlSegments( $n1Html );
+evot_assert( isset( $n1Segs[ \EvolutionTranslate\BundleStore::hash( 'Must Be Translated After Unclosed Child' ) ] ), 'N1: Unclosed <p> inside data-no-translate does NOT trap stack or skip subsequent text' );
+evot_assert( ! isset( $n1Segs[ \EvolutionTranslate\BundleStore::hash( 'Unclosed paragraph inside no-trans' ) ] ), 'N1: Text inside data-no-translate stays excluded' );
+evot_assert( ! isset( $n1Segs[ sha1( 'Protected <b1>compound block</b1> inside no-trans' ) ] ) && ! isset( $n1Segs[ sha1( 'Code <b1>compound</b1> example' ) ] ), 'B5: Compound blocks inside data-no-translate and <pre> are NOT extracted' );
+
+$n1Media = \EvolutionTranslate\DomExtractor::scanHtmlMedia( $n1Html );
+evot_assert( 1 === count( $n1Media ) && 'https://example.com/img-en.webp' === $n1Media[0]['source_url'], 'B5: scanHtmlMedia extracts lazy data-src when src is data: placeholder' );
+
+$esDir36 = \EvolutionTranslate\BundleStore::ensureCacheDir( 'es' );
+file_put_contents(
+	$esDir36 . 'global.php',
+	"<?php\ndefined( 'ABSPATH' ) || exit;\nreturn " . var_export(
+		array(
+			\EvolutionTranslate\BundleStore::hash( 'Must Be Translated After Unclosed Child' ) => 'Debe traducirse después del hijo sin cerrar',
+			sha1( 'Protected <b1>compound block</b1> inside no-trans' )                           => 'SHOULD_NOT_REPLACE',
+			sha1( 'Code <b1>compound</b1> example' )                                             => 'SHOULD_NOT_REPLACE',
+		),
+		true
+	) . ";\n"
+);
+file_put_contents(
+	$esDir36 . 'media-0.php',
+	"<?php\ndefined( 'ABSPATH' ) || exit;\nreturn " . var_export(
+		array( 'https://example.com/img-en.webp' => 'https://example.com/uploads/sofa-$100-es.webp' ),
+		true
+	) . ";\n"
+);
+$n1Rendered = \EvolutionTranslate\DomExtractor::renderTranslatedPage( $n1Html, 'es', 0 );
+evot_assert( false !== strpos( $n1Rendered, 'Debe traducirse después del hijo sin cerrar' ), 'N1: Renderer recovers cleanly after unclosed child inside data-no-translate' );
+evot_assert( false !== strpos( $n1Rendered, 'var s="<body class=fake>";' ), 'B5: <script> containing "<body" in <head> does not break head/body split' );
+evot_assert( false === strpos( $n1Rendered, 'SHOULD_NOT_REPLACE' ), 'B5: Renderer respects data-no-translate and <pre> during compound block pass' );
+evot_assert( false !== strpos( $n1Rendered, 'data-src="https://example.com/uploads/sofa-$100-es.webp"' ), 'B5: applyImageOverride handles data-src and preserves $100 without preg backreference corruption' );
+
+// 36j. N3 + C3 + C5: Router active-only prefix strip, canonical loop prevention with ?utm_source, subdirectory install & currentSourceUrl query preservation.
+\EvolutionTranslate\Options::patch( array( 'target_langs' => array( 'fr', 'es', 'ar' ) ) );
+evot_assert( 'https://example.com/es/it/solutions/' === \EvolutionTranslate\Router::urlForLang( 'https://example.com/it/solutions/', 'es' ), 'N3: urlForLang does NOT strip inactive catalog prefix /it/' );
+evot_assert( 'https://example.com/es/id/verify/' === \EvolutionTranslate\Router::urlForLang( 'https://example.com/id/verify/', 'es' ), 'N3: urlForLang does NOT strip inactive catalog prefix /id/' );
+
+$refOrigUri = new ReflectionProperty( \EvolutionTranslate\Router::class, 'originalRequestUri' );
+$refOrigUri->setAccessible( true );
+$refOrigUri->setValue( null, '/es/about/?utm_source=google&fbclid=abc' );
+$refLang->setValue( null, 'es' );
+$refIsTrans->setValue( null, true );
+evot_assert( false === \EvolutionTranslate\Router::filterCanonicalRedirect( 'https://example.com/about/?utm_source=google&fbclid=abc', 'https://example.com/es/about/?utm_source=google&fbclid=abc' ), 'C3: filterCanonicalRedirect returns false on /es/about/?utm_source=google (prevents 301 loop)' );
+$refOrigUri->setValue( null, '/es/about?utm_source=google' );
+evot_assert( 'https://example.com/es/about/?utm_source=google' === \EvolutionTranslate\Router::filterCanonicalRedirect( 'https://example.com/about/?utm_source=google', 'https://example.com/es/about?utm_source=google' ), 'C3: filterCanonicalRedirect still adds missing trailing slash cleanly' );
+
+// C5: Subdirectory install & query preservation in currentSourceUrl().
+$prevHomeOpt = $GLOBALS['_evot_mock_options']['home'];
+$GLOBALS['_evot_mock_options']['home'] = 'https://example.com/blog';
+evot_assert( '/es/about/' === \EvolutionTranslate\Router::stripHomePath( '/blog/es/about/' ), 'C5: stripHomePath strips subdirectory /blog cleanly' );
+evot_assert( '/blog-post/' === \EvolutionTranslate\Router::stripHomePath( '/blog-post/' ), 'C5: stripHomePath does NOT strip sibling slug /blog-post/' );
+evot_assert( 'https://example.com/blog/about/' === \EvolutionTranslate\Router::urlForLang( '/blog/es/about/', 'en' ), 'C5: urlForLang handles relative subdirectory URL without doubling /blog/blog/' );
+$refOrigUri->setValue( null, '/blog/es/?p=123&noevot=1&noec=1' );
+evot_assert( 'https://example.com/blog/?p=123' === \EvolutionTranslate\Router::currentSourceUrl(), 'C5: currentSourceUrl preserves ?p=123 while stripping internal diagnostic flags' );
+$GLOBALS['_evot_mock_options']['home'] = $prevHomeOpt;
+$refOrigUri->setValue( null, '/es/modular-sofas/' );
+
+// 36k. B2 + B4 + N7 + N10 + C4 + N5 + N12:
+// B2: updateCoverage reloads from disk under flock instead of clobbering concurrent external update.
+\EvolutionTranslate\BundleStore::updateCoverage( 'es', 7001, 80.0 );
+// Simulate another PHP-FPM worker writing post 7002 directly to disk while static cache still only knows 7001.
+$covPath7 = EVOT_CACHE_DIR . 'es/coverage.php';
+$diskMap7 = include $covPath7;
+$diskMap7[7002] = 99.0;
+file_put_contents( $covPath7, "<?php\ndefined( 'ABSPATH' ) || exit;\nreturn " . var_export( $diskMap7, true ) . ";\n" );
+\EvolutionTranslate\BundleStore::updateCoverage( 'es', 7003, 95.0 );
+$mergedCov7 = include $covPath7;
+evot_assert( 99.0 === (float) ( $mergedCov7[7002] ?? 0 ) && 95.0 === (float) ( $mergedCov7[7003] ?? 0 ), 'B2: updateCoverage merges disk map under flock without losing concurrent worker updates' );
+
+// C4: global.php overrides stale bundle-{id}.php.
+file_put_contents( $esDir36 . 'bundle-7010.php', "<?php\ndefined( 'ABSPATH' ) || exit;\nreturn array('" . sha1( 'Shared CTA' ) . "' => 'STALE_OLD');\n" );
+file_put_contents( $esDir36 . 'global.php', "<?php\ndefined( 'ABSPATH' ) || exit;\nreturn array('" . sha1( 'Shared CTA' ) . "' => 'FRESH_GLOBAL');\n" );
+$renderMapC4 = \EvolutionTranslate\BundleStore::loadRenderMap( 'es', 7010 );
+evot_assert( 'FRESH_GLOBAL' === ( $renderMapC4[ sha1( 'Shared CTA' ) ] ?? '' ), 'C4: Authoritative global.php wins over stale bundle-{id}.php' );
+
+// B4 + N7: JSON-LD JSON_HEX_TAG escapes </script> and translates BreadcrumbList ListItem.item.name.
+$bcHtml = '<!doctype html><html><head><script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"item":{"@id":"https://example.com/sofas/","name":"Modular Sofas"}}]}</script></head><body><h1>Sofas</h1></body></html>';
+$bcSegs = \EvolutionTranslate\DomExtractor::scanHtmlSegments( $bcHtml );
+evot_assert( isset( $bcSegs[ \EvolutionTranslate\BundleStore::hash( 'Modular Sofas' ) ] ), 'N7: scanHtmlSegments traverses BreadcrumbList ListItem.item.name' );
+file_put_contents( $esDir36 . 'global.php', "<?php\ndefined( 'ABSPATH' ) || exit;\nreturn array('" . sha1( 'Modular Sofas' ) . "' => 'Sofás </script><img src=x>');\n" );
+$bcRendered = \EvolutionTranslate\DomExtractor::renderTranslatedPage( $bcHtml, 'es', 0 );
+evot_assert( false !== strpos( $bcRendered, 'Sofás \u003C/script\u003E' ) && false === strpos( $bcRendered, 'Sofás </script>' ), 'B4+N7: JSON-LD translates ListItem.item.name and escapes </script> via JSON_HEX_TAG' );
+
+// N10: Rest::clientIp ignores spoofed CF-Connecting-IP by default; honors it only when trust_cloudflare_ip=1.
+\EvolutionTranslate\Options::patch( array( 'trust_cloudflare_ip' => 0 ) );
+$_SERVER['REMOTE_ADDR']           = '198.51.100.20';
+$_SERVER['HTTP_CF_RAY']           = '8a1b2c3d4e5f6789-LAX';
+$_SERVER['HTTP_CF_CONNECTING_IP'] = '203.0.113.5';
+evot_assert( '198.51.100.20' === \EvolutionTranslate\Rest::clientIp(), 'N10: Rest::clientIp ignores spoofable CF-Connecting-IP when trust_cloudflare_ip=0' );
+\EvolutionTranslate\Options::patch( array( 'trust_cloudflare_ip' => 1 ) );
+evot_assert( '203.0.113.5' === \EvolutionTranslate\Rest::clientIp(), 'N10: Rest::clientIp honors CF-Connecting-IP when trust_cloudflare_ip=1' );
+\EvolutionTranslate\Options::patch( array( 'trust_cloudflare_ip' => 0 ) );
+unset( $_SERVER['HTTP_CF_RAY'], $_SERVER['HTTP_CF_CONNECTING_IP'] );
+
+// N5: SeoHead emits RTL CSS guard even on noindex Arabic page; FormBridge rejects off-origin phishing _evot_url; Switcher V2/V5 emit rel=nofollow.
+$refLang->setValue( null, 'ar' );
+$refIsTrans->setValue( null, true );
+$GLOBALS['_evot_mock_view'] = array( 'is_singular' => true, 'is_front_page' => false, 'is_home' => false, 'is_404' => false, 'is_search' => false, 'queried_id' => 42 );
+$GLOBALS['_evot_mock_post_meta'][42]['rank_math_robots'] = array( 'noindex', 'nofollow' );
+ob_start();
+\EvolutionTranslate\SeoHead::emitHreflangAndRtlCss();
+$arNoindexHead = (string) ob_get_clean();
+evot_assert( false !== strpos( $arNoindexHead, 'id="evot-rtl-guard"' ) && false === strpos( $arNoindexHead, 'hreflang=' ), 'N5: Arabic noindex page still emits #evot-rtl-guard CSS while skipping hreflang' );
+unset( $GLOBALS['_evot_mock_post_meta'][42]['rank_math_robots'] );
+
+$_POST['_evot_lang']      = 'es';
+$_POST['_evot_url']       = 'https://evil-phishing.example/login';
+$_SERVER['HTTP_REFERER']  = 'https://evil-phishing.example/ref';
+$phishTagged = \EvolutionTranslate\FormBridge::tagPostedData( array() );
+$phishMail   = \EvolutionTranslate\FormBridge::appendMailAttribution( array( 'body' => 'Inquiry', 'recipient' => 'sales@example.com' ) );
+evot_assert( false === strpos( (string) $phishTagged['evot_visitor_lang'], 'evil-phishing.example' ) && false === strpos( (string) $phishMail['body'], 'evil-phishing.example' ), 'N5: FormBridge blocks off-origin phishing _evot_url from posted_data and sales emails' );
+unset( $_SERVER['HTTP_REFERER'] );
+
+\EvolutionTranslate\BundleStore::updateCoverage( 'fr', 42, 0.0 );
+$v2Sw = \EvolutionTranslate\FrontendSwitcher::render( array( 'switcher_preset' => 'v2' ) );
+$v5Sw = \EvolutionTranslate\FrontendSwitcher::render( array( 'switcher_preset' => 'v5' ) );
+evot_assert( false !== strpos( $v2Sw, 'rel="nofollow"' ) && false !== strpos( $v5Sw, 'rel="nofollow"' ), 'N5: FrontendSwitcher V2 and V5 emit rel="nofollow" on unindexed languages' );
+evot_assert( false !== strpos( (string) file_get_contents( EVOT_DIR . 'uninstall.php' ), "delete_transient( 'evot_queue_lock' )" ), 'N12: uninstall.php deletes evot_queue_lock transient' );
+
+// 36l. O1-O4: O1/O2 shared top-level raw_html multi-lang push, O3 pagination metadata, O4 incremental chunk persistence + HTTP 400 response_format fallback.
+\EvolutionTranslate\Options::patch( array( 'target_langs' => array( 'es', 'fr' ), 'llm_preset' => 'deepseek', 'llm_base_url' => 'https://api.deepseek.com/v1', 'llm_model' => 'deepseek-flash', 'llm_api_key' => 'evot-mock-o4-key' ) );
+$sharedHtmlO1 = '<!doctype html><html><body><h1>Shared Push Heading</h1><p>Shared Push Body</p></body></html>';
+$multiPushResp = \EvolutionTranslate\Rest::postPush(
+	new WP_REST_Request(
+		array(
+			'raw_html' => $sharedHtmlO1,
+			'batches'  => array(
+				array(
+					'lang'     => 'es',
+					'post_id'  => 4870,
+					'segments' => array(
+						array( 'source' => 'Shared Push Heading', 'translated' => 'Encabezado compartido' ),
+						array( 'source' => 'Shared Push Body', 'translated' => 'Cuerpo compartido' ),
+					),
+				),
+				array(
+					'lang'     => 'fr',
+					'post_id'  => 4870,
+					'segments' => array(
+						array( 'source' => 'Shared Push Heading', 'translated' => 'Titre partagé' ),
+						array( 'source' => 'Shared Push Body', 'translated' => 'Corps partagé' ),
+					),
+				),
+			),
+		)
+	)
+);
+$multiPushData = $multiPushResp->get_data();
+evot_assert( 200 === $multiPushResp->get_status() && 4 === (int) $multiPushData['total_saved'] && 100.0 === (float) ( $multiPushData['results'][0]['coverage']['coverage_pct'] ?? 0 ) && 100.0 === (float) ( $multiPushData['results'][1]['coverage']['coverage_pct'] ?? 0 ), 'O1+O2: Multi-lang batch push with shared top-level raw_html compiles once per lang and hits 100% coverage' );
+
+// O3: GET /batches with explicit post_ids returns total_posts, offset, has_more, next_offset.
+$GLOBALS['_evot_mock_http_body'] = $sharedHtmlO1;
+$o3Resp = \EvolutionTranslate\Rest::getBatches( new WP_REST_Request( array(), array( 'post_ids' => '4870,4871', 'lang' => 'es', 'only_dirty' => 'false' ) ) );
+$o3Data = $o3Resp->get_data();
+evot_assert( 2 === (int) $o3Data['total_posts'] && 2 === (int) $o3Data['count'] && false === $o3Data['has_more'] && null === $o3Data['next_offset'], 'O3: /batches supports post_ids and returns total_posts/has_more/next_offset pagination metadata' );
+
+// O4: Incremental chunk persistence keeps Chunk 1 saved even when Chunk 2 fails (26 segments -> 2 chunks).
+$o4Lines = array();
+$chunk1Map = array();
+for ( $ci = 1; $ci <= 26; $ci++ ) {
+	$txt       = 'Incremental chunk paragraph number ' . $ci . ' for durability check.';
+	$o4Lines[] = '<p>' . $txt . '</p>';
+	if ( $ci <= 25 ) {
+		$chunk1Map[ (string) $ci ] = 'Párrafo incremental número ' . $ci . ' para prueba.';
+	}
+}
+$GLOBALS['_evot_mock_http_body'] = '<!doctype html><html><body>' . implode( '', $o4Lines ) . '</body></html>';
+$GLOBALS['_evot_mock_post_objects'][4880] = (object) array( 'ID' => 4880, 'post_status' => 'publish', 'post_type' => 'post', 'post_title' => 'Chunk Durability Post' );
+$mockDb->postsMap[4880] = array( 'post_status' => 'publish', 'post_type' => 'post', 'post_title' => 'Chunk Durability Post' );
+$mockDb->queue          = array(
+	array( 'id' => 880, 'post_id' => 4880, 'lang' => 'es', 'reason' => 'publish', 'status' => 'pending', 'attempts' => 0, 'updated_at' => '2026-12-09 01:00:00' ),
+);
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => wp_json_encode( $chunk1Map ) ) ) ) ) ) ),
+	array( 'code' => 504, 'body' => wp_json_encode( array( 'error' => array( 'message' => 'Gateway timeout on chunk 2' ) ) ) ),
+	array( 'code' => 504, 'body' => wp_json_encode( array( 'error' => array( 'message' => 'Gateway timeout on chunk 2 retry' ) ) ) ),
+);
+$o4Tick = \EvolutionTranslate\QueueWorker::processTick( 1 );
+evot_assert( 'failed' === $mockDb->queue[0]['status'] && 25 === (int) ( $o4Tick['details'][0]['saved'] ?? 0 ), 'O4: Chunk 1 (25 segments) is persisted incrementally even when Chunk 2 times out' );
+$o4Map = \EvolutionTranslate\BundleStore::loadRenderMap( 'es', 4880 );
+evot_assert( isset( $o4Map[ \EvolutionTranslate\BundleStore::hash( 'Incremental chunk paragraph number 1 for durability check.' ) ] ), 'O4: Persisted Chunk 1 translation is immediately compiled into global.php' );
+
+// O4: LlmClient drops response_format on HTTP 400 fallback when gateway rejects JSON mode.
+$GLOBALS['_evot_mock_http_calls'] = array();
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array( 'code' => 400, 'body' => wp_json_encode( array( 'error' => array( 'message' => 'Unsupported parameter: response_format' ) ) ) ),
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => '{"1":"Solicitar cotización"}' ) ) ) ) ) ),
+);
+$rfFallback = \EvolutionTranslate\LlmClient::testConnection(
+	array(
+		'llm_preset'   => 'custom',
+		'llm_base_url' => 'https://legacy-gateway.example.com/v1',
+		'llm_model'    => 'legacy-llm',
+		'llm_api_key'  => 'evot-mock-rf-key',
+	)
+);
+evot_assert( true === $rfFallback['ok'] && 2 === count( $GLOBALS['_evot_mock_http_calls'] ) && ! isset( $GLOBALS['_evot_mock_http_calls'][1]['body']['response_format'] ), 'O4: LlmClient drops response_format on HTTP 400 fallback and succeeds' );
+
+// O4: Two-step HTTP 400 fallback (generic 400 -> drops effort tuning -> still 400 -> drops response_format -> 200).
+$GLOBALS['_evot_mock_http_calls'] = array();
+$GLOBALS['_evot_mock_http_queue'] = array(
+	array( 'code' => 400, 'body' => wp_json_encode( array( 'error' => array( 'message' => 'Bad request 1' ) ) ) ),
+	array( 'code' => 400, 'body' => wp_json_encode( array( 'error' => array( 'message' => 'Bad request 2' ) ) ) ),
+	array( 'code' => 200, 'body' => wp_json_encode( array( 'choices' => array( array( 'message' => array( 'content' => '{"1":"Cotización OK"}' ) ) ) ) ) ),
+);
+$rfTwoStep = \EvolutionTranslate\LlmClient::testConnection(
+	array(
+		'llm_preset'   => 'deepseek',
+		'llm_model'    => 'deepseek-flash',
+		'llm_api_key'  => 'evot-mock-rf2-key',
+	)
+);
+evot_assert( true === $rfTwoStep['ok'] && 3 === count( $GLOBALS['_evot_mock_http_calls'] ) && ! isset( $GLOBALS['_evot_mock_http_calls'][2]['body']['response_format'] ), 'O4: LlmClient performs 2-step HTTP 400 downgrade (effort -> drop response_format)' );
+
+// O2: Multi-language POST /push without raw_html fetches source HTML only ONCE across languages for same post_id.
+$GLOBALS['_evot_mock_http_body'] = '<!doctype html><html><body><h1>Dedup Fetch Heading</h1></body></html>';
+$GLOBALS['_evot_mock_get_count'] = 0;
+\EvolutionTranslate\Rest::postPush(
+	new WP_REST_Request(
+		array(
+			'batches' => array(
+				array( 'lang' => 'es', 'post_id' => 4875, 'segments' => array( array( 'source' => 'Dedup Fetch Heading', 'translated' => 'Título único' ) ) ),
+				array( 'lang' => 'fr', 'post_id' => 4875, 'segments' => array( array( 'source' => 'Dedup Fetch Heading', 'translated' => 'Titre unique' ) ) ),
+			),
+		)
+	)
+);
+evot_assert( 1 === (int) $GLOBALS['_evot_mock_get_count'], 'O2: Multi-lang POST /push caches fetched HTML per post_id (1 HTTP GET for 2 langs)' );
+
+// A6: POST /recheck resolves post_id=0 to static page_on_front=10 cleanly and clears its queue row.
+$GLOBALS['_evot_mock_options']['page_on_front'] = 10;
+$mockDb->queue = array(
+	array( 'id' => 890, 'post_id' => 10, 'lang' => 'es', 'reason' => 'modified', 'status' => 'pending', 'attempts' => 0, 'updated_at' => '2026-12-09 01:00:00' ),
+);
+$mockDb->postsMap[10] = array( 'post_status' => 'publish', 'post_type' => 'page', 'post_title' => 'Front Page' );
+$fpRecheck = \EvolutionTranslate\Rest::postRecheck( new WP_REST_Request( array( 'post_id' => 0, 'lang' => 'es', 'raw_html' => '<!doctype html><html><body><h1>Dedup Fetch Heading</h1></body></html>' ) ) );
+evot_assert( 200 === $fpRecheck->get_status() && 10 === (int) $fpRecheck->get_data()['post_id'] && 'done' === $mockDb->queue[0]['status'], 'A6: POST /recheck with post_id=0 resolves static front page 10 and clears its queue row' );
+
+// A6: POST /batches honors JSON `include_js: true`.
+\EvolutionTranslate\FormBridge::clearJsStrings();
+\EvolutionTranslate\FormBridge::registerJsStrings( 'modal', array( 'Submit Inquiry Now' ) );
+$incJsResp = \EvolutionTranslate\Rest::getBatches( new WP_REST_Request( array( 'post_id' => 4875, 'lang' => 'es', 'include_js' => true, 'only_dirty' => false ) ) );
+evot_assert( 2 === (int) $incJsResp->get_data()['count'], 'A6: POST /batches honors JSON include_js=true and appends virtual js_ui bundle' );
+\EvolutionTranslate\FormBridge::clearJsStrings();
+
+// B3 + C4: Atomic saveMediaOverrides + rebuildSnapshots recompiling media-{pid}.php.
+$mSaveRes = \EvolutionTranslate\BundleStore::saveMediaOverrides(
+	'es',
+	4875,
+	array(
+		array( 'source_url' => 'https://example.com/a.webp', 'target_url' => 'https://example.com/a-es.webp', 'media_type' => 'image' ),
+	)
+);
+evot_assert( 1 === (int) $mSaveRes['saved'], 'B3: Atomic saveMediaOverrides persists row cleanly' );
+$rebRes = \EvolutionTranslate\BundleStore::rebuildSnapshots( 'es' );
+evot_assert( true === $rebRes['ok'] && is_file( EVOT_CACHE_DIR . 'es/media-4875.php' ), 'C4: rebuildSnapshots recompiles per-post media-{pid}.php files' );
+$reloadedMedia = \EvolutionTranslate\BundleStore::loadMediaMap( 'es', 4875 );
+evot_assert( 'https://example.com/a-es.webp' === ( $reloadedMedia['https://example.com/a.webp'] ?? '' ), 'C4: Recompiled media-4875.php serves exact override' );
+
+// B3: MigratorTrp::import uses atomic ON DUPLICATE KEY UPDATE with status assigned last (status=2 wins, status=1 never downgrades status=2).
+require_once EVOT_DIR . 'includes/MigratorTrp.php';
+$migSrcSql = (string) file_get_contents( EVOT_DIR . 'includes/MigratorTrp.php' );
+evot_assert( false !== strpos( $migSrcSql, 'ON DUPLICATE KEY UPDATE' ) && strpos( $migSrcSql, 'updated_at = IF(status < VALUES(status)' ) < strpos( $migSrcSql, 'status = IF(status < VALUES(status)' ), 'B3: MigratorTrp::import uses atomic ON DUPLICATE KEY UPDATE with status assigned last' );
+
+// =========================================================================
+// Test 37: Adversarial Edge-Case Regression Suite (Review Hardening)
+// =========================================================================
+
+// 37a. HTML5 implicitly-closed <p data-no-translate="1"> followed by <p> or <div> must NEVER swallow the rest of the page.
+$impHtml = '<!doctype html><html><body>'
+	. '<p data-no-translate="1">SKU-999<p>Translate this <strong>luxury</strong> sofa</p>'
+	. '<p data-no-translate="1">Code-77<div>Translate block after unclosed p</div>'
+	. '<div data-no-translate="1"><div><p>Skip nested <strong>bold</strong> text</p></div></div>'
+	. '<p>Final <strong>visible</strong> paragraph</p>'
+	. '</body></html>';
+$impSegs = \EvolutionTranslate\DomExtractor::scanHtmlSegments( $impHtml );
+evot_assert( isset( $impSegs[ sha1( 'Translate this <b1>luxury</b1> sofa' ) ] ), '37a: Extractor recovers after HTML5 unclosed <p data-no-translate> before sibling <p>' );
+evot_assert( isset( $impSegs[ \EvolutionTranslate\BundleStore::hash( 'Translate block after unclosed p' ) ] ), '37a: Extractor recovers after HTML5 unclosed <p data-no-translate> before <div>' );
+evot_assert( ! isset( $impSegs[ sha1( 'Skip nested <b1>bold</b1> text' ) ] ) && ! isset( $impSegs[ \EvolutionTranslate\BundleStore::hash( 'SKU-999' ) ] ), '37a: Nested <div> inside data-no-translate and unclosed <p data-no-translate> itself stay excluded' );
+evot_assert( isset( $impSegs[ sha1( 'Final <b1>visible</b1> paragraph' ) ] ), '37a: Compound block after nested data-no-translate div is still extracted' );
+
+file_put_contents(
+	$esDir36 . 'global.php',
+	"<?php\ndefined( 'ABSPATH' ) || exit;\nreturn " . var_export(
+		array(
+			sha1( 'Translate this <b1>luxury</b1> sofa' )                     => 'Traduce este sofá de <b1>lujo</b1>',
+			\EvolutionTranslate\BundleStore::hash( 'Translate block after unclosed p' ) => 'Bloque traducido tras p sin cerrar',
+			sha1( 'Skip nested <b1>bold</b1> text' )                         => 'NO_DEBE_SALIR',
+			sha1( 'Final <b1>visible</b1> paragraph' )                       => 'Párrafo <b1>visible</b1> final',
+		),
+		true
+	) . ";\n"
+);
+$impRendered = \EvolutionTranslate\DomExtractor::renderTranslatedPage( $impHtml, 'es', 0 );
+evot_assert(
+	false !== strpos( $impRendered, 'Traduce este sofá de <strong>lujo</strong>' )
+		&& false !== strpos( $impRendered, 'Bloque traducido tras p sin cerrar' )
+		&& false !== strpos( $impRendered, 'Párrafo <strong>visible</strong> final' )
+		&& false === strpos( $impRendered, 'NO_DEBE_SALIR' ),
+	'37a: Renderer recovers cleanly after HTML5 implicitly-closed <p data-no-translate> and preserves nested data-no-translate protection'
+);
+
+// 37b. verifyFetchedIdentity ignores fake <body class="error404"> / <body class="postid-999"> inside <head> <script> or HTML comments.
+$headScriptBodyHtml = '<!doctype html><html><head><script>var tpl = \'<body class="error404 postid-999">\';</script><!-- <body class="error404"> --></head><body class="page-id-42"><p>Real page</p></body></html>';
+evot_assert( true === \EvolutionTranslate\DomExtractor::verifyFetchedIdentity( $headScriptBodyHtml, 42, 'https://example.com/about/' ), '37b: verifyFetchedIdentity ignores fake <body class="error404"> inside <head> script/comment' );
+
+// 37c. buildLocalPostHtml reads Yoast & AIOSEO meta (skipping %%var%% / #var templates) and onSavePost enqueues excerpt-only edits without false-clean suppression.
+$GLOBALS['_evot_mock_post_meta'][4890] = array(
+	'_yoast_wpseo_title'    => 'Custom Yoast Luxury Sofa Title',
+	'_yoast_wpseo_metadesc' => 'Wholesale custom sofa manufacturer in Europe.',
+);
+$yoastPost = (object) array( 'ID' => 4890, 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'Sofa', 'post_excerpt' => 'Initial excerpt', 'post_content' => '<p>Hello Yoast body</p>' );
+$yoastHtml = \EvolutionTranslate\DomExtractor::buildLocalPostHtml( $yoastPost );
+evot_assert( false !== strpos( $yoastHtml, '<title>Custom Yoast Luxury Sofa Title</title>' ) && false !== strpos( $yoastHtml, 'Wholesale custom sofa manufacturer in Europe.' ), '37c: buildLocalPostHtml extracts Yoast SEO title and meta description' );
+
+$GLOBALS['_evot_mock_post_meta'][4891] = array(
+	'_yoast_wpseo_title' => '%%title%% %%sep%% %%sitename%%',
+	'_aioseo_title'      => 'AIOSEO Clean Title',
+);
+$aioseoHtml = \EvolutionTranslate\DomExtractor::buildLocalPostHtml( (object) array( 'ID' => 4891, 'post_title' => 'Chair', 'post_content' => '<p>Body text</p>' ) );
+evot_assert( false !== strpos( $aioseoHtml, '<title>AIOSEO Clean Title</title>' ) && false === strpos( $aioseoHtml, '%%title%%' ), '37c: buildLocalPostHtml skips unresolved Yoast %%var%% and falls back to AIOSEO title' );
+
+// Excerpt-only edit on an already-100%-translated post must STILL enqueue (not falsely mark clean via local HTML).
+\EvolutionTranslate\Options::patch( array( 'target_langs' => array( 'es' ), 'auto_translate_posts' => 1, 'auto_translate_types' => array( 'post', 'page' ) ) );
+file_put_contents(
+	$esDir36 . 'global.php',
+	"<?php\ndefined( 'ABSPATH' ) || exit;\nreturn " . var_export(
+		array(
+			\EvolutionTranslate\BundleStore::hash( 'Sofa' )                                         => 'Sofá',
+			\EvolutionTranslate\BundleStore::hash( 'Hello Yoast body' )                             => 'Hola cuerpo Yoast',
+			\EvolutionTranslate\BundleStore::hash( 'Custom Yoast Luxury Sofa Title' )               => 'Título Yoast Sofá',
+			\EvolutionTranslate\BundleStore::hash( 'Wholesale custom sofa manufacturer in Europe.' ) => 'Fabricante mayorista en Europa.',
+		),
+		true
+	) . ";\n"
+);
+$mockDb->queue = array();
+$GLOBALS['_evot_mock_post_meta'][4890]['_evot_content_hash']       = '';
+$GLOBALS['_evot_mock_post_meta'][4890]['_evot_local_content_hash'] = '';
+\EvolutionTranslate\QueueWorker::onSavePost( 4890, $yoastPost, true );
+evot_assert( empty( $mockDb->queue ), '37c: Fully translated post does not enqueue on first unchanged save' );
+$yoastPost->post_excerpt = 'Updated archive teaser excerpt for buyers';
+\EvolutionTranslate\QueueWorker::onSavePost( 4890, $yoastPost, true );
+evot_assert( 1 === count( $mockDb->queue ) && 4890 === (int) $mockDb->queue[0]['post_id'] && 'pending' === $mockDb->queue[0]['status'], '37c: Excerpt-only edit bypasses local false-clean suppression and enqueues target languages' );
+
+// 37d. UpgradeAuditor::markAutoRepairedIfClean must NOT clear blog-home post_id=0 when indexation_gate_pct=0 or partial 96% coverage.
+\EvolutionTranslate\Options::patch( array( 'indexation_gate_pct' => 0, 'target_langs' => array( 'es' ) ) );
+$GLOBALS['_evot_mock_options']['page_on_front'] = 0;
+\EvolutionTranslate\BundleStore::updateCoverage( 'es', 0, 0.0 );
+update_option(
+	\EvolutionTranslate\UpgradeAuditor::STATE_OPT,
+	array(
+		'status'                 => 'done',
+		'class_a_pages'          => 1,
+		'class_a_dirty_segments' => 5,
+		'findings_a'             => array(
+			array( 'post_id' => 0, 'title' => 'Homepage', 'url' => 'https://example.com/', 'langs' => array( 'es' ), 'dirty_count' => 5, 'min_coverage' => 0.0, 'enqueued' => false ),
+		),
+		'resolved_at'            => 0,
+	),
+	false
+);
+\EvolutionTranslate\UpgradeAuditor::markAutoRepairedIfClean();
+$audGate0 = \EvolutionTranslate\UpgradeAuditor::getState();
+evot_assert( 1 === (int) $audGate0['class_a_pages'] && 0 === (int) $audGate0['resolved_at'], '37d: markAutoRepairedIfClean keeps 0%-translated blog home open even when indexation_gate_pct=0' );
+\EvolutionTranslate\BundleStore::updateCoverage( 'es', 0, 96.0 );
+\EvolutionTranslate\UpgradeAuditor::markAutoRepairedIfClean();
+$audPartial96 = \EvolutionTranslate\UpgradeAuditor::getState();
+evot_assert( 1 === (int) $audPartial96['class_a_pages'] && 0 === (int) $audPartial96['resolved_at'], '37d: markAutoRepairedIfClean keeps 96%-translated blog home open until 100%' );
+\EvolutionTranslate\BundleStore::updateCoverage( 'es', 0, 100.0 );
+\EvolutionTranslate\UpgradeAuditor::markAutoRepairedIfClean();
+$audDone100 = \EvolutionTranslate\UpgradeAuditor::getState();
+evot_assert( 0 === (int) $audDone100['class_a_pages'] && (int) $audDone100['resolved_at'] > 0, '37d: markAutoRepairedIfClean resolves blog home once coverage reaches 100%' );
+\EvolutionTranslate\Options::patch( array( 'indexation_gate_pct' => 95 ) );
+
+// 37e. Rest::postCompileSnapshots recompiles per-post media-{pid}.php (no 0-SQL hot-path regression).
+$compResp = \EvolutionTranslate\Rest::postCompileSnapshots( new WP_REST_Request( array() ) );
+evot_assert( 200 === $compResp->get_status() && is_file( EVOT_CACHE_DIR . 'es/media-4875.php' ), '37e: POST /snapshots/compile recompiles per-post media-{pid}.php files' );
+
+// 37f. Rest::getBatches virtual js_ui bundle includes fetch_ok=true + fetch_source=js_registry, post_ids paginates with has_more/next_offset, and postPush pure js_ui reports fetch_ok=true.
+\EvolutionTranslate\FormBridge::clearJsStrings();
+\EvolutionTranslate\FormBridge::registerJsStrings( 'drawer', array( 'Add To Inquiry Cart' ) );
+$GLOBALS['_evot_mock_http_body'] = '<!doctype html><html><body><h1>Dedup Fetch Heading</h1></body></html>';
+$jsBatResp = \EvolutionTranslate\Rest::getBatches( new WP_REST_Request( array( 'post_id' => 4875, 'lang' => 'es', 'include_js' => true, 'only_dirty' => false ) ) );
+$jsBatArr  = $jsBatResp->get_data()['bundles'] ?? array();
+$jsVirt    = $jsBatArr[1] ?? array();
+evot_assert( true === ( $jsVirt['fetch_ok'] ?? false ) && 'js_registry' === ( $jsVirt['fetch_source'] ?? '' ), '37f: Virtual js_ui bundle exposes consistent fetch_ok=true and fetch_source=js_registry' );
+$jsPushOnly = \EvolutionTranslate\Rest::postPush(
+	new WP_REST_Request(
+		array(
+			'lang'     => 'es',
+			'post_id'  => 0,
+			'segments' => array(
+				array( 'ctx' => 'js_ui', 'source' => 'Add To Inquiry Cart', 'translated' => 'Añadir a la cotización' ),
+			),
+		)
+	)
+);
+evot_assert( 200 === $jsPushOnly->get_status() && true === ( $jsPushOnly->get_data()['results'][0]['fetch_ok'] ?? false ) && 'js_registry' === ( $jsPushOnly->get_data()['results'][0]['fetch_source'] ?? '' ), '37f: Pure js_ui POST /push on post_id=0 reports fetch_ok=true and fetch_source=js_registry' );
+\EvolutionTranslate\FormBridge::clearJsStrings();
+
+$idsPageResp = \EvolutionTranslate\Rest::getBatches( new WP_REST_Request( array(), array( 'post_ids' => '4870,4871,4872', 'limit' => 2, 'lang' => 'es', 'only_dirty' => 'false' ) ) );
+$idsPageData = $idsPageResp->get_data();
+evot_assert( 3 === (int) $idsPageData['total_posts'] && 2 === (int) $idsPageData['count'] && true === $idsPageData['has_more'] && 2 === (int) $idsPageData['next_offset'], '37f: Multi-ID post_ids pagination returns accurate has_more=true and next_offset=2' );
+
+// 37g. Partial chunk failure in QueueWorker::processTick also updates coverage.php immediately (using cached raw_html, 0 extra HTTP calls).
+evot_assert( \EvolutionTranslate\BundleStore::getCoverage( 'es', 4880 ) > 90.0, '37g: O4 partial chunk failure updates coverage.php immediately from cached HTML (25/26 = 96.2%)' );
+
+// 37h. wpdb::prepare() strict unescaped-% guard + BundleStore::saveSegments() LEFT(source_text, 6) self-healing & lock protection.
+$badPrepCaught = false;
+try {
+	$mockDb->prepare( "UPDATE wp_evot_segments SET source_text = IF(source_text LIKE '[hash:%', %s, source_text)", 'x' );
+} catch ( \RuntimeException $e ) {
+	$badPrepCaught = ( false !== strpos( $e->getMessage(), 'unescaped %' ) );
+}
+evot_assert( true === $badPrepCaught, '37h: Hardened mock wpdb::prepare() immediately rejects unescaped % in SQL (catches LIKE \'[hash:%\')' );
+
+$bsSqlSrc = (string) file_get_contents( EVOT_DIR . 'includes/BundleStore.php' );
+evot_assert(
+	false === strpos( $bsSqlSrc, "LIKE '[hash:%'" ) && 2 === substr_count( $bsSqlSrc, "LEFT(source_text, 6) = '[hash:'" ),
+	'37h: BundleStore::saveSegments() uses portable LEFT(source_text, 6) = \'[hash:\' in both SQL branches with zero unescaped %'
+);
+
+$healHash = \EvolutionTranslate\BundleStore::hash( 'Self-Healing Segment Source' );
+$mockDb->segments = array();
+// Step 1: status=1 insert with hash-only (empty source -> stored as `[hash:<sha1>]`).
+$resHeal1 = \EvolutionTranslate\BundleStore::saveSegments(
+	'es',
+	array( array( 'seg_hash' => $healHash, 'source' => '', 'translated' => 'Fuente temporal', 'ctx' => 'body' ) ),
+	4895,
+	1,
+	false,
+	false
+);
+evot_assert(
+	1 === (int) $resHeal1['saved'] && 0 === (int) $resHeal1['skipped_locked'] && '[hash:' . $healHash . ']' === ( $mockDb->segments[0]['source_text'] ?? '' ),
+	'37h: saveSegments(status=1, force=false) passes strict wpdb::prepare() and stores [hash:<sha1>] placeholder'
+);
+// Step 2: status=1 update with real source self-heals `[hash:...]` via LEFT(source_text, 6) = '[hash:'.
+$resHeal2 = \EvolutionTranslate\BundleStore::saveSegments(
+	'es',
+	array( array( 'seg_hash' => $healHash, 'source' => 'Self-Healing Segment Source', 'translated' => 'Fuente autorreparada', 'ctx' => 'body' ) ),
+	4895,
+	1,
+	false,
+	false
+);
+evot_assert(
+	1 === (int) $resHeal2['saved'] && 'Self-Healing Segment Source' === ( $mockDb->segments[0]['source_text'] ?? '' ) && 'Fuente autorreparada' === ( $mockDb->segments[0]['translated_text'] ?? '' ),
+	'37h: saveSegments(status=1) self-heals [hash:<sha1>] source_text to real source text cleanly'
+);
+// Step 3: status=2 lock with empty source preserves existing real source_text and upgrades status to 2.
+$resHeal3 = \EvolutionTranslate\BundleStore::saveSegments(
+	'es',
+	array( array( 'seg_hash' => $healHash, 'source' => '', 'translated' => 'Fuente bloqueada humana', 'ctx' => 'body' ) ),
+	4895,
+	2,
+	true,
+	false
+);
+evot_assert(
+	1 === (int) $resHeal3['saved'] && 2 === (int) ( $mockDb->segments[0]['status'] ?? 0 ) && 'Self-Healing Segment Source' === ( $mockDb->segments[0]['source_text'] ?? '' ) && 'Fuente bloqueada humana' === ( $mockDb->segments[0]['translated_text'] ?? '' ),
+	'37h: saveSegments(status=2) passes strict wpdb::prepare(), preserves real source_text against [hash:...] fallback, and locks row'
+);
+// Step 4: status=1 with forceOverwriteLocked=false respects locked status=2 via getSegmentsDetail() (array-arg prepare unpacking).
+$resHeal4 = \EvolutionTranslate\BundleStore::saveSegments(
+	'es',
+	array( array( 'seg_hash' => $healHash, 'source' => 'Attempted Overwrite', 'translated' => 'No debe sobrescribir', 'ctx' => 'body' ) ),
+	4895,
+	1,
+	false,
+	false
+);
+evot_assert(
+	0 === (int) $resHeal4['saved'] && 1 === (int) $resHeal4['skipped_locked'] && 'Fuente bloqueada humana' === ( $mockDb->segments[0]['translated_text'] ?? '' ),
+	'37h: saveSegments(status=1, force=false) skips status=2 locked row via getSegmentsDetail() with strict wpdb::prepare()'
+);
+// Step 5: status=2 (forceOverwriteLocked=true) directly self-heals a `[hash:<sha1>]` row via the first SQL branch (LEFT(source_text, 6) = '[hash:').
+$healHash2 = \EvolutionTranslate\BundleStore::hash( 'Direct Locked Self-Heal' );
+$mockDb->segments = array();
+\EvolutionTranslate\BundleStore::saveSegments(
+	'es',
+	array( array( 'seg_hash' => $healHash2, 'source' => '', 'translated' => 'Temporal bloqueado', 'ctx' => 'body' ) ),
+	4896,
+	2,
+	true,
+	false
+);
+$resHeal5 = \EvolutionTranslate\BundleStore::saveSegments(
+	'es',
+	array( array( 'seg_hash' => $healHash2, 'source' => 'Direct Locked Self-Heal', 'translated' => 'Autorreparado bloqueado', 'ctx' => 'body' ) ),
+	4896,
+	2,
+	true,
+	false
+);
+evot_assert(
+	1 === (int) $resHeal5['saved'] && 'Direct Locked Self-Heal' === ( $mockDb->segments[0]['source_text'] ?? '' ) && 'Autorreparado bloqueado' === ( $mockDb->segments[0]['translated_text'] ?? '' ),
+	'37h: saveSegments(status=2, force=true) directly self-heals [hash:<sha1>] source_text via LEFT(source_text, 6) branch'
+);
+// Step 6: hardened mock wpdb::prepare() allows escaped %% and rejects placeholder-count mismatches.
+$escOk = false;
+try {
+	$pOk   = $mockDb->prepare( "SELECT * FROM wp_posts WHERE post_title LIKE '100%% %s'", 'cotton' );
+	$escOk = ( 'cotton' === ( $pOk['args'][0] ?? '' ) );
+} catch ( \RuntimeException $e ) {
+	$escOk = false;
+}
+evot_assert( true === $escOk, '37h: Hardened mock wpdb::prepare() accepts properly escaped %% literal' );
+$mismatchCaught = false;
+try {
+	$mockDb->prepare( 'SELECT * FROM wp_posts WHERE ID = %d AND post_status = %s', 1 );
+} catch ( \RuntimeException $e ) {
+	$mismatchCaught = ( false !== strpos( $e->getMessage(), 'placeholder count' ) );
+}
+evot_assert( true === $mismatchCaught, '37h: Hardened mock wpdb::prepare() rejects placeholder/argument count mismatches' );
+
+unset( $GLOBALS['_evot_mock_get_count'], $GLOBALS['wpdb'] );
 
 // Clean temporary test directory.
 $it = new RecursiveIteratorIterator(

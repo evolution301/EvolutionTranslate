@@ -215,6 +215,162 @@ final class DomExtractor {
 	}
 
 	/**
+	 * Locate the byte offset of the real `<body` opening tag while ignoring comments, `<script>`, and `<style>` blocks in `<head>`.
+	 * Returns `-1` for HTML fragments without a `<body>` tag.
+	 */
+	private static function findBodyStartOffset( string $html ): int {
+		if ( preg_match_all( '#<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?</\1\s*>|<body\b#i', $html, $matches, PREG_OFFSET_CAPTURE ) ) {
+			foreach ( $matches[0] as $m ) {
+				if ( 0 === stripos( $m[0], '<body' ) ) {
+					return (int) $m[1];
+				}
+			}
+		}
+		return -1;
+	}
+
+	/**
+	 * Extract inner HTML of `<body>...</body>` safely (ignoring `<body` strings inside `<head>` scripts/styles/comments).
+	 */
+	private static function extractBodyInnerHtml( string $html ): string {
+		$bodyPos = self::findBodyStartOffset( $html );
+		if ( $bodyPos < 0 ) {
+			return $html;
+		}
+		$tail = substr( $html, $bodyPos );
+		if ( preg_match( '#^<body\b[^>]*>([\s\S]*)</body>#i', $tail, $bm ) ) {
+			return $bm[1];
+		}
+		if ( preg_match( '#^<body\b[^>]*>([\s\S]*)$#i', $tail, $bm2 ) ) {
+			return $bm2[1];
+		}
+		return $tail;
+	}
+
+	/**
+	 * HTML5 non-nestable elements that implicitly close themselves when another opening tag of the same name appears,
+	 * plus block tags that implicitly close an open `<p>` element.
+	 */
+	private static function isImplicitlyClosedBy( string $openTag, string $nextTag ): bool {
+		if ( '' === $openTag ) {
+			return false;
+		}
+		if ( $openTag === $nextTag && in_array( $openTag, array( 'p', 'dt', 'dd', 'option', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6' ), true ) ) {
+			return true;
+		}
+		if ( 'p' === $openTag && in_array(
+			$nextTag,
+			array(
+				'address', 'article', 'aside', 'blockquote', 'details', 'div', 'dl', 'fieldset',
+				'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+				'header', 'hgroup', 'hr', 'main', 'menu', 'nav', 'ol', 'p', 'pre', 'section', 'table', 'ul',
+			),
+			true
+		) ) {
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Temporarily mask protected subtrees (`data-no-translate`, `.notranslate`, `.evot-switcher`, `<pre>`, `<code>`,
+	 * `<svg>`, `<math>`, `<textarea>`, `<noscript>`, and non-opted-in `<template>`) so compound block regex passes
+	 * never extract or rewrite markup inside protected containers.
+	 *
+	 * @param string               $html         Body HTML fragment.
+	 * @param string               $nonce        Unique placeholder nonce.
+	 * @param array<string,string> $placeholders Output map `[placeholder => original HTML]`.
+	 */
+	private static function maskProtectedContainers( string $html, string $nonce, array &$placeholders ): string {
+		if ( '' === $html || false === strpos( $html, '<' ) ) {
+			return $html;
+		}
+		$tokens   = preg_split( '/(<!--[\s\S]*?-->|<[^>]+>)/s', $html, -1, PREG_SPLIT_DELIM_CAPTURE );
+		$out      = array();
+		$protTag  = '';
+		$protDep  = 0;
+		$protBuf  = '';
+		$protSkip = false;
+
+		foreach ( (array) $tokens as $tok ) {
+			if ( '' === $tok ) {
+				continue;
+			}
+			if ( '' !== $protTag ) {
+				if ( '<' === $tok[0] && 0 !== strpos( $tok, '<!--' ) && 0 !== strpos( $tok, '<!' ) && 0 !== strpos( $tok, '</' ) ) {
+					if ( ! $protSkip && preg_match( '#^<\s*([a-zA-Z0-9:-]+)(.*?)(/?)>$#s', $tok, $omCheck ) ) {
+						$nextName = strtolower( $omCheck[1] );
+						if ( self::isImplicitlyClosedBy( $protTag, $nextName ) ) {
+							$key                  = '<!--evot_prot_' . $nonce . '_' . count( $placeholders ) . '-->';
+							$placeholders[ $key ] = $protBuf;
+							$out[]                = $key;
+							$protTag              = '';
+							$protDep              = 0;
+							$protBuf              = '';
+							$protSkip             = false;
+							// Fall through to process `$tok` normally below.
+						}
+					}
+				}
+			}
+			if ( '' !== $protTag ) {
+				$protBuf .= $tok;
+				if ( '<' === $tok[0] && 0 !== strpos( $tok, '<!--' ) && 0 !== strpos( $tok, '<!' ) ) {
+					if ( preg_match( '#^</\s*([a-zA-Z0-9:-]+)#', $tok, $cm ) ) {
+						if ( strtolower( $cm[1] ) === $protTag ) {
+							--$protDep;
+							if ( $protDep <= 0 ) {
+								$key                  = '<!--evot_prot_' . $nonce . '_' . count( $placeholders ) . '-->';
+								$placeholders[ $key ] = $protBuf;
+								$out[]                = $key;
+								$protTag              = '';
+								$protDep              = 0;
+								$protBuf              = '';
+								$protSkip             = false;
+							}
+						}
+					} elseif ( preg_match( '#^<\s*([a-zA-Z0-9:-]+)(.*?)(/?)>$#s', $tok, $om ) ) {
+						$tName       = strtolower( $om[1] );
+						$selfClosing = ( '/' === $om[3] ) || isset( self::$voidTags[ $tName ] );
+						if ( ! $selfClosing && $tName === $protTag ) {
+							++$protDep;
+						}
+					}
+				}
+				continue;
+			}
+
+			if ( '<' === $tok[0] && 0 !== strpos( $tok, '<!--' ) && 0 !== strpos( $tok, '<!' ) && 0 !== strpos( $tok, '</' ) ) {
+				if ( preg_match( '#^<\s*([a-zA-Z0-9:-]+)(.*?)(/?)>$#s', $tok, $om ) ) {
+					$tName       = strtolower( $om[1] );
+					$attrs       = $om[2];
+					$selfClosing = ( '/' === $om[3] ) || isset( self::$voidTags[ $tName ] );
+					if ( ! $selfClosing ) {
+						$isSkip    = isset( self::$skipTags[ $tName ] ) && ! ( 'template' === $tName && self::hasTranslateTemplateAttr( $attrs ) );
+						$isNoTrans = self::hasNoTranslateAttr( $attrs );
+						if ( $isSkip || $isNoTrans ) {
+							$protTag  = $tName;
+							$protDep  = 1;
+							$protBuf  = $tok;
+							$protSkip = $isSkip;
+							continue;
+						}
+					}
+				}
+			}
+			$out[] = $tok;
+		}
+
+		if ( '' !== $protBuf ) {
+			$key                  = '<!--evot_prot_' . $nonce . '_' . count( $placeholders ) . '-->';
+			$placeholders[ $key ] = $protBuf;
+			$out[]                = $key;
+		}
+
+		return implode( '', $out );
+	}
+
+	/**
 	 * Read-only heuristic scanner for UpgradeAuditor Class-B hints: detects non-whitelisted `data-*` attributes
 	 * carrying apparent natural-language English prose (>= 3 words, non-URL, non-JSON, non-code) without modifying DOM.
 	 *
@@ -234,10 +390,7 @@ final class DomExtractor {
 		if ( '' === trim( $html ) ) {
 			return array();
 		}
-		$bodyHtml = $html;
-		if ( preg_match( '#<body\b[^>]*>([\s\S]*)</body>#i', $html, $bm ) ) {
-			$bodyHtml = $bm[1];
-		}
+		$bodyHtml = self::extractBodyInnerHtml( $html );
 		$bodyHtml = (string) preg_replace( '#<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?</\1\s*>#i', '', $bodyHtml );
 
 		$handled = array_flip( array_merge( self::translatableAttrs(), self::urlAttrs() ) );
@@ -264,10 +417,7 @@ final class DomExtractor {
 		$trAttrVals = array();
 		$hasTrCheck = ( '' !== trim( $translatedHtml ) );
 		if ( $hasTrCheck ) {
-			$trBody = $translatedHtml;
-			if ( preg_match( '#<body\b[^>]*>([\s\S]*)</body>#i', $translatedHtml, $tbm ) ) {
-				$trBody = $tbm[1];
-			}
+			$trBody = self::extractBodyInnerHtml( $translatedHtml );
 			$trBody = (string) preg_replace( '#<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?</\1\s*>#i', '', $trBody );
 			if ( preg_match_all( '#(?<![a-z0-9\-_])(data-[a-z0-9\-_]{2,40})\s*=\s*(["\'])([^"\']{1,600})\2#i', $trBody, $tMatches, PREG_SET_ORDER ) ) {
 				foreach ( $tMatches as $tm ) {
@@ -337,16 +487,27 @@ final class DomExtractor {
 	}
 
 	/**
-	 * Extract a complete Page Semantic Bundle from a live post/page (or raw HTML),
-	 * simultaneously updating `coverage.php` for the 95% Indexation Gate (Q7).
+	 * Extract a complete Page Semantic Bundle from a live post/page (or raw HTML).
 	 *
-	 * @param int               $post_id  Post ID (0 for homepage/url).
-	 * @param string            $url      Optional explicit source URL.
-	 * @param array<int,string> $langs    Target languages to check dirty status against.
-	 * @param string            $raw_html Optional pre-supplied HTML (for unit tests / CLI).
+	 * v1.4.4 reliability & read-only guarantees:
+	 *  - Exposes explicit `fetch_ok`, `fetch_source` (`raw_html`|`loopback`|`public`|`local_fallback`|`failed`),
+	 *    `fetch_http_code`, `fetch_error`, and `coverage_written` on both bundle and per-language status.
+	 *  - When `total === 0` (fetch failed), `coverage_pct` is `null` (NEVER fabricated `0`), `stale = true`,
+	 *    and `indexable` reflects the existing stored coverage gate rather than falsely flipping a live page.
+	 *  - Respects `$write_coverage = false` for read-only callers (e.g. default `GET /batches` & `GET /inspector`).
+	 *  - Guards against partial/fallback coverage downgrades: never overwrites `coverage.php` from a `local_fallback`
+	 *    or when extracted segment count drops > 50% below previously recorded `_evot_last_total_segments` (unless
+	 *    explicit `raw_html` is supplied).
+	 *
+	 * @param int                 $post_id        Post ID (0 for homepage/url).
+	 * @param string              $url            Optional explicit source URL.
+	 * @param array<int,string>   $langs          Target languages to check dirty status against.
+	 * @param string              $raw_html       Optional pre-supplied HTML (for unit tests / CLI / external push/recheck).
+	 * @param bool                $write_coverage Whether to persist recalculated coverage into `coverage.php` (default true for backward compatibility; read-only REST endpoints pass false).
+	 * @param array<string,mixed> $options        Optional controls: `force` (bool), `fetch_source` (string), `fetch_ok` (bool), `fetch_http_code` (int), `fetch_error` (string), `update_baseline` (bool), `return_html` (bool).
 	 * @return array<string,mixed>
 	 */
-	public static function extractBundle( int $post_id = 0, string $url = '', array $langs = array(), string $raw_html = '' ): array {
+	public static function extractBundle( int $post_id = 0, string $url = '', array $langs = array(), string $raw_html = '', bool $write_coverage = true, array $options = array() ): array {
 		$langs = $langs ? $langs : Options::targetLangs();
 		if ( 0 === $post_id && '' === $url ) {
 			$frontId = (int) get_option( 'page_on_front' );
@@ -358,19 +519,50 @@ final class DomExtractor {
 			$url = $post_id > 0 ? (string) get_permalink( $post_id ) : home_url( '/' );
 		}
 		$srcUrl = Router::urlForLang( $url, Router::sourceLang() );
-		$html   = '' !== $raw_html ? $raw_html : self::fetchSourceHtml( $srcUrl );
+
+		$fetchOk       = false;
+		$fetchSource   = 'failed';
+		$fetchHttpCode = 0;
+		$fetchError    = '';
+
+		if ( '' !== $raw_html ) {
+			$html          = $raw_html;
+			$fetchOk       = array_key_exists( 'fetch_ok', $options ) ? (bool) $options['fetch_ok'] : true;
+			$fetchSource   = ! empty( $options['fetch_source'] ) ? (string) $options['fetch_source'] : 'raw_html';
+			$fetchHttpCode = isset( $options['fetch_http_code'] ) ? (int) $options['fetch_http_code'] : ( 'raw_html' === $fetchSource ? 0 : 200 );
+			$fetchError    = isset( $options['fetch_error'] ) ? (string) $options['fetch_error'] : '';
+		} elseif ( ! empty( $options['fetch_source'] ) ) {
+			$html          = '';
+			$fetchOk       = false;
+			$fetchSource   = (string) $options['fetch_source'];
+			$fetchHttpCode = isset( $options['fetch_http_code'] ) ? (int) $options['fetch_http_code'] : 0;
+			$fetchError    = isset( $options['fetch_error'] ) ? (string) $options['fetch_error'] : '';
+		} else {
+			$fetchRes      = self::fetchSourceHtmlDetailed( $srcUrl, $post_id );
+			$html          = (string) ( $fetchRes['html'] ?? '' );
+			$fetchOk       = ! empty( $fetchRes['ok'] );
+			$fetchSource   = (string) ( $fetchRes['source'] ?? 'failed' );
+			$fetchHttpCode = (int) ( $fetchRes['http_code'] ?? 0 );
+			$fetchError    = (string) ( $fetchRes['error'] ?? '' );
+		}
 
 		if ( '' === $html && $post_id > 0 ) {
 			$post = get_post( $post_id );
 			if ( $post ) {
-				$html = self::buildLocalPostHtml( $post );
+				$localFallback = self::buildLocalPostHtml( $post );
+				if ( '' !== trim( $localFallback ) ) {
+					$html        = $localFallback;
+					$fetchOk     = false; // Explicit degraded fallback (Elementor/template HTML was unreachable).
+					$fetchSource = 'local_fallback';
+				}
 			}
 		}
 
-		$segments    = self::scanHtmlSegments( $html );
-		// v1.4.0: Merge registered 0-SQL JS dictionary strings (`ctx = 'js_ui'`) into front-page / global bundles.
+		$segments = self::scanHtmlSegments( $html );
+		// v1.4.0/v1.4.4: Merge registered 0-SQL JS dictionary strings (`ctx = 'js_ui'`) ONLY when HTML fetch succeeded
+		// (never fabricate `$total > 0` and fake `coverage_pct: 0` when homepage fetch failed!).
 		$frontId = (int) get_option( 'page_on_front' );
-		if ( ( 0 === $post_id || ( $frontId > 0 && $post_id === $frontId ) ) && class_exists( __NAMESPACE__ . '\\FormBridge' ) ) {
+		if ( $fetchOk && '' !== trim( $html ) && ( 0 === $post_id || ( $frontId > 0 && $post_id === $frontId ) ) && class_exists( __NAMESPACE__ . '\\FormBridge' ) ) {
 			foreach ( FormBridge::allRegisteredStrings() as $jsStr ) {
 				$norm = BundleStore::normalize( $jsStr );
 				if ( '' === $norm || Glossary::isNonTranslatableToken( $norm ) ) {
@@ -389,12 +581,39 @@ final class DomExtractor {
 		}
 		$mediaAssets = self::scanHtmlMedia( $html );
 		$gate        = (int) Options::get( 'indexation_gate_pct', 95 );
+		$total       = count( $segments );
+
+		// Guard against partial/degraded fetches downgrading persisted coverage.php:
+		// Never persist coverage from `local_fallback`, nor when a network fetch unexpectedly drops > 50% vs prior baseline
+		// (unless caller explicitly sets `force = true` after an intentional page trim).
+		$forceUpdate    = ! empty( $options['force'] );
+		$updateBaseline = ! array_key_exists( 'update_baseline', $options ) || ! empty( $options['update_baseline'] );
+		$prevTotal      = ( $post_id > 0 && function_exists( 'get_post_meta' ) ) ? (int) get_post_meta( $post_id, '_evot_last_total_segments', true ) : 0;
+		$suspiciousDrop = (
+			! $forceUpdate
+			&& $total > 0
+			&& 'raw_html' !== $fetchSource
+			&& $prevTotal >= 10
+			&& $total < (int) floor( $prevTotal * 0.5 )
+		);
+		$effectiveFetchOk = ( $fetchOk && $total > 0 && ! $suspiciousDrop );
+		$canWriteCoverage = ( $write_coverage && $effectiveFetchOk );
+		if ( $suspiciousDrop && '' === $fetchError ) {
+			$fetchError = sprintf( 'Suspicious segment count drop (%d < 50%% of baseline %d); coverage preserved.', $total, $prevTotal );
+			if ( function_exists( 'error_log' ) ) {
+				@error_log( '[EvolutionTranslate] ' . $fetchError . ' post_id=' . $post_id . ' source=' . $fetchSource ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+			}
+		}
+		if ( $canWriteCoverage && $updateBaseline && $post_id > 0 && function_exists( 'update_post_meta' ) ) {
+			update_post_meta( $post_id, '_evot_last_total_segments', $total );
+		}
 
 		$langStatus = array();
 		foreach ( $langs as $l ) {
-			$map   = BundleStore::loadRenderMap( $l, $post_id );
-			$dirty = array();
-			$done  = 0;
+			$map       = BundleStore::loadRenderMap( $l, $post_id );
+			$storedPct = BundleStore::getCoverage( $l, $post_id );
+			$dirty     = array();
+			$done      = 0;
 			foreach ( $segments as $hash => $seg ) {
 				if ( isset( $map[ $hash ] ) && '' !== trim( $map[ $hash ] ) ) {
 					++$done;
@@ -405,24 +624,37 @@ final class DomExtractor {
 					$dirty[] = $hash;
 				}
 			}
-			$total = count( $segments );
+
 			if ( $total > 0 ) {
 				$pct = round( ( $done / $total ) * 100, 1 );
-				BundleStore::updateCoverage( $l, $post_id, $pct );
-				$indexable = ( $gate <= 0 || $pct >= (float) $gate );
+				if ( $canWriteCoverage ) {
+					BundleStore::updateCoverage( $l, $post_id, $pct );
+					$storedPct = $pct;
+				}
+				$stale     = ( ! $effectiveFetchOk );
+				$indexable = $canWriteCoverage
+					? ( $gate <= 0 || $pct >= (float) $gate )
+					: ( $stale ? BundleStore::isIndexable( $l, $post_id ) : ( $gate <= 0 || $pct >= (float) $gate ) );
 			} else {
-				// Never fabricate 100% (nor overwrite stored coverage) when fetch failed or yielded 0 translatable segments.
-				$pct       = BundleStore::getCoverage( $l, $post_id );
-				$indexable = false;
+				// Fetch yielded 0 segments: NEVER fabricate 0% coverage; return null + stale=true and keep stored gate truth.
+				$pct       = null;
+				$stale     = true;
+				$indexable = BundleStore::isIndexable( $l, $post_id );
 			}
 
 			$langStatus[ $l ] = array(
-				'total'        => $total,
-				'translated'   => $done,
-				'dirty_count'  => count( $dirty ),
-				'coverage_pct' => $pct,
-				'indexable'    => $indexable,
-				'dirty_hashes' => $dirty,
+				'total'               => $total,
+				'total_segments'      => $total,
+				'translated'          => $done,
+				'translated_segments' => $done,
+				'dirty_count'         => count( $dirty ),
+				'coverage_pct'        => $pct,
+				'stored_coverage_pct' => $storedPct,
+				'indexable'           => $indexable,
+				'fetch_ok'            => $effectiveFetchOk,
+				'fetch_source'        => $fetchSource,
+				'stale'               => $stale,
+				'dirty_hashes'        => $dirty,
 			);
 		}
 
@@ -448,13 +680,19 @@ final class DomExtractor {
 			);
 		}
 
-		return array(
+		$result = array(
 			'post_id'             => $post_id,
 			'source_url'          => $srcUrl,
 			'source_lang'         => Router::sourceLang(),
 			'indexation_gate_pct' => $gate,
 			'brand_context'       => (string) Options::get( 'brand_context', '' ),
 			'protected'           => Glossary::protectedTerms(),
+			'fetch_ok'            => $effectiveFetchOk,
+			'fetch_source'        => $fetchSource,
+			'fetch_http_code'     => $fetchHttpCode,
+			'fetch_error'         => $fetchError,
+			'suspicious_drop'     => $suspiciousDrop,
+			'coverage_written'    => $canWriteCoverage,
 			'segment_count'       => count( $cleanSegments ),
 			'segments'            => $cleanSegments,
 			'media_assets'        => $mediaAssets,
@@ -462,6 +700,10 @@ final class DomExtractor {
 			'dirty_hashes_union'  => array_keys( $unionMap ),
 			'missing_by_lang'     => $missingByLang,
 		);
+		if ( ! empty( $options['return_html'] ) ) {
+			$result['raw_html'] = $html;
+		}
+		return $result;
 	}
 
 	/**
@@ -530,14 +772,23 @@ final class DomExtractor {
 			return '';
 		}
 		$postId  = isset( $post->ID ) ? (int) $post->ID : 0;
-		$rmTitle = ( $postId > 0 && function_exists( 'get_post_meta' ) ) ? trim( (string) get_post_meta( $postId, 'rank_math_title', true ) ) : '';
-		$rmDesc  = ( $postId > 0 && function_exists( 'get_post_meta' ) ) ? trim( (string) get_post_meta( $postId, 'rank_math_description', true ) ) : '';
-		// Skip unresolved Rank Math template variables (e.g. `%title% %sep% %sitename%`) that never match live HTML.
-		if ( '' !== $rmTitle && preg_match( '/%[a-z0-9_]+%/i', $rmTitle ) ) {
-			$rmTitle = '';
-		}
-		if ( '' !== $rmDesc && preg_match( '/%[a-z0-9_]+%/i', $rmDesc ) ) {
-			$rmDesc = '';
+		$rmTitle = '';
+		$rmDesc  = '';
+		if ( $postId > 0 && function_exists( 'get_post_meta' ) ) {
+			foreach ( array( 'rank_math_title', '_yoast_wpseo_title', '_aioseo_title' ) as $tKey ) {
+				$cand = trim( (string) get_post_meta( $postId, $tKey, true ) );
+				if ( '' !== $cand && ! preg_match( '/(?:%%?[a-z0-9_]+%%?|#[a-z0-9_]+)/i', $cand ) ) {
+					$rmTitle = $cand;
+					break;
+				}
+			}
+			foreach ( array( 'rank_math_description', '_yoast_wpseo_metadesc', '_aioseo_description' ) as $dKey ) {
+				$cand = trim( (string) get_post_meta( $postId, $dKey, true ) );
+				if ( '' !== $cand && ! preg_match( '/(?:%%?[a-z0-9_]+%%?|#[a-z0-9_]+)/i', $cand ) ) {
+					$rmDesc = $cand;
+					break;
+				}
+			}
 		}
 
 		$pTitle = isset( $post->post_title ) ? trim( (string) $post->post_title ) : '';
@@ -612,11 +863,24 @@ final class DomExtractor {
 		if ( empty( $langs ) ) {
 			return array();
 		}
+		// Never overwrite Elementor builder pages with partial post_content HTML.
+		if ( function_exists( 'get_post_meta' ) && 'builder' === strtolower( (string) get_post_meta( $postId, '_elementor_edit_mode', true ) ) ) {
+			return array();
+		}
 		$localHtml = self::buildLocalPostHtml( $post );
 		if ( '' === trim( $localHtml ) ) {
 			return array();
 		}
-		$bundle = self::extractBundle( $postId, '', $langs, $localHtml );
+		$localTotal = count( self::scanHtmlSegments( $localHtml ) );
+		if ( $localTotal <= 0 ) {
+			return array();
+		}
+		// Never overwrite coverage or falsely mark languages clean when a full-page rendered baseline is substantially larger than local post_content.
+		$prevTotal = function_exists( 'get_post_meta' ) ? (int) get_post_meta( $postId, '_evot_last_total_segments', true ) : 0;
+		if ( $prevTotal >= 10 && $prevTotal > (int) ceil( $localTotal * 1.5 ) ) {
+			return array();
+		}
+		$bundle = self::extractBundle( $postId, '', $langs, $localHtml, true, array( 'update_baseline' => false ) );
 		return isset( $bundle['lang_status'] ) && is_array( $bundle['lang_status'] ) ? $bundle['lang_status'] : array();
 	}
 
@@ -643,8 +907,18 @@ final class DomExtractor {
 	 * Fetch clean unprefixed source-language HTML via fast local loopback (127.0.0.1 first to bypass CDN/WAF latency,
 	 * with automatic fallback to public URL on non-standard ports/hosts). Strictly restricted to same-origin site URLs.
 	 */
-	public static function fetchSourceHtml( string $srcUrl ): string {
-		return self::fetchInternalHtml( $srcUrl, true );
+	public static function fetchSourceHtml( string $srcUrl, int $post_id = 0 ): string {
+		$res = self::fetchSourceHtmlDetailed( $srcUrl, $post_id );
+		return (string) ( $res['html'] ?? '' );
+	}
+
+	/**
+	 * Fetch clean source-language HTML with explicit diagnostic metadata (`ok`, `source`, `http_code`, `error`) (v1.4.4).
+	 *
+	 * @return array{ok:bool,html:string,source:string,http_code:int,error:string}
+	 */
+	public static function fetchSourceHtmlDetailed( string $srcUrl, int $post_id = 0 ): array {
+		return self::fetchInternalHtmlDetailed( $srcUrl, true, $post_id );
 	}
 
 	/**
@@ -652,21 +926,127 @@ final class DomExtractor {
 	 * for Class-B false-positive secondary verification (v1.4.2). Strictly restricted to same-origin site URLs.
 	 */
 	public static function fetchLocalizedHtml( string $langUrl ): string {
-		return self::fetchInternalHtml( $langUrl, false );
+		$res = self::fetchInternalHtmlDetailed( $langUrl, false, 0 );
+		return (string) ( $res['html'] ?? '' );
 	}
 
 	/**
-	 * Shared same-origin internal HTML fetcher (loopback-first with public fallback).
+	 * Verify that a fetched HTML document (loopback OR public) actually belongs to the expected host/post
+	 * and is not an error404, WAF/Cloudflare challenge, login wall, wrong vhost, or silent homepage redirect (v1.4.4).
 	 */
-	private static function fetchInternalHtml( string $targetUrl, bool $disableTranslation ): string {
-		if ( ! self::isSameOriginUrl( $targetUrl ) ) {
-			return '';
+	public static function verifyFetchedIdentity( string $html, int $post_id, string $expectedUrl ): bool {
+		if ( '' === trim( $html ) || false === stripos( $html, '<html' ) ) {
+			return false;
 		}
+		// 0) Locate the real `<body>` opening tag (ignoring `<script>`/`<style>`/`<!-- -->` in `<head>`) and reject explicit error404, Cloudflare/WAF challenges, and wp-login walls.
+		$bodyTag = '';
+		$bodyPos = self::findBodyStartOffset( $html );
+		if ( $bodyPos >= 0 && preg_match( '#^<body\b[^>]*>#i', substr( $html, $bodyPos ), $btMatch ) ) {
+			$bodyTag = $btMatch[0];
+		}
+		if ( '' !== $bodyTag && preg_match( '#\bclass\s*=\s*(["\'])[^"\']*\berror404\b[^"\']*\1#i', $bodyTag ) ) {
+			return false;
+		}
+		if (
+			false !== stripos( $html, '/cdn-cgi/challenge-platform' )
+			|| false !== stripos( $html, 'cf-browser-verification' )
+			|| preg_match( '#<title\b[^>]*>\s*Just a moment\.{0,3}\s*</title>#i', $html )
+		) {
+			return false;
+		}
+		if ( false !== stripos( $html, 'id="loginform"' ) && false !== stripos( $html, 'wp-login.php' ) ) {
+			return false;
+		}
+
+		$stripWww = static function ( string $h ): string {
+			$h = strtolower( trim( $h ) );
+			return 0 === strpos( $h, 'www.' ) ? substr( $h, 4 ) : $h;
+		};
+		$normPath = static function ( string $rawPath ): string {
+			$dec = rawurldecode( $rawPath );
+			$p   = Router::stripHomePath( $dec );
+			return '/' . trim( $p, '/' );
+		};
+
+		// 1) Check WP body classes first: mismatched `postid-N`/`page-id-N` is an immediate reject;
+		//    exact match confirms identity even when Rank Math/Yoast sets a custom canonical path!
+		$bodyIdConfirmed = false;
+		if ( $post_id > 0 && '' !== $bodyTag && preg_match( '#\bclass\s*=\s*(["\'])([^"\']+)\1#i', $bodyTag, $bm ) ) {
+			if ( preg_match( '/\b(?:postid|page-id)-(\d+)\b/', $bm[2], $idm ) ) {
+				if ( (int) $idm[1] !== $post_id ) {
+					return false;
+				}
+				$bodyIdConfirmed = true;
+			}
+		}
+
+		$expHost = $stripWww( (string) parse_url( $expectedUrl, PHP_URL_HOST ) );
+		$expPath = $normPath( (string) parse_url( $expectedUrl, PHP_URL_PATH ) );
+
+		// 2) If `<link rel="canonical">` exists, ALWAYS verify host matches; verify path unless body postid already confirmed identity.
+		if ( preg_match( '#<link\b[^>]*rel\s*=\s*(["\'])canonical\1[^>]*>#i', $html, $lm )
+			&& preg_match( '#\bhref\s*=\s*(["\'])([^"\']+)\1#i', $lm[0], $hm )
+		) {
+			$canUrl  = html_entity_decode( trim( $hm[2] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+			$canHost = $stripWww( (string) parse_url( $canUrl, PHP_URL_HOST ) );
+			if ( '' !== $expHost && '' !== $canHost && $canHost !== $expHost ) {
+				return false;
+			}
+			if ( ! $bodyIdConfirmed ) {
+				$canPath = $normPath( (string) parse_url( $canUrl, PHP_URL_PATH ) );
+				$frontId = (int) get_option( 'page_on_front', 0 );
+				$isHome  = ( '/' === $expPath || ( $post_id > 0 && $frontId > 0 && $post_id === $frontId ) );
+				if ( ! $isHome && '/' !== $expPath && $canPath !== $expPath ) {
+					// Allow language-prefixed canonical paths matching the same decoded slug path (either direction, never accepting homepage `/` for non-home).
+					$canHasLang = (bool) preg_match( '#^/[a-z]{2}' . preg_quote( $expPath, '#' ) . '$#i', $canPath );
+					$expHasLang = ( '/' !== $canPath ) && (bool) preg_match( '#^/[a-z]{2}' . preg_quote( $canPath, '#' ) . '$#i', $expPath );
+					if ( ! $canHasLang && ! $expHasLang ) {
+						return false;
+					}
+				}
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Shared same-origin internal HTML fetcher (loopback-first with fast 3s connect timeout, negative cache,
+	 * identity verification on both tiers, & public fallback) (v1.4.4).
+	 *
+	 * @return array{ok:bool,html:string,source:string,http_code:int,error:string}
+	 */
+	private static function fetchInternalHtmlDetailed( string $targetUrl, bool $disableTranslation, int $post_id = 0 ): array {
+		if ( ! self::isSameOriginUrl( $targetUrl ) ) {
+			return array(
+				'ok'        => false,
+				'html'      => '',
+				'source'    => 'failed',
+				'http_code' => 0,
+				'error'     => 'Off-origin URL blocked by same-origin guard.',
+			);
+		}
+		if ( ! function_exists( 'wp_remote_get' ) ) {
+			return array(
+				'ok'        => false,
+				'html'      => '',
+				'source'    => 'failed',
+				'http_code' => 0,
+				'error'     => 'wp_remote_get unavailable.',
+			);
+		}
+
 		$qArgs = array( 'noec' => '1' );
 		if ( $disableTranslation ) {
 			$qArgs['noevot'] = '1';
 		}
 		$fetchUrl = add_query_arg( $qArgs, $targetUrl );
+
+		$timeout = (int) Options::get( 'fetch_timeout', 30 );
+		if ( function_exists( 'apply_filters' ) ) {
+			$timeout = (int) apply_filters( 'evot_fetch_timeout', $timeout, $targetUrl, $post_id );
+		}
+		$timeout = max( 10, min( 120, $timeout ) );
 
 		$host   = (string) parse_url( $fetchUrl, PHP_URL_HOST );
 		$scheme = strtolower( (string) parse_url( $fetchUrl, PHP_URL_SCHEME ) );
@@ -674,34 +1054,76 @@ final class DomExtractor {
 		$path   = (string) parse_url( $fetchUrl, PHP_URL_PATH );
 		$query  = (string) parse_url( $fetchUrl, PHP_URL_QUERY );
 
-		// Fast internal container/Apache loopback when running on standard 80/443 without custom port.
-		if ( '' !== $host && null === $port && ! in_array( $host, array( '127.0.0.1', 'localhost' ), true ) ) {
+		$errors   = array();
+		$lastCode = 0;
+
+		// Tier 1: Fast internal container/Apache loopback when running on standard 80/443 without custom port
+		// (skipped for 5 min if loopback connection was recently refused).
+		$loopbackDown = function_exists( 'get_transient' ) && get_transient( 'evot_loopback_down' );
+		if ( ! $loopbackDown && '' !== $host && null === $port && ! in_array( $host, array( '127.0.0.1', 'localhost' ), true ) ) {
 			$localUrl  = 'http://127.0.0.1' . ( '' !== $path ? $path : '/' ) . ( '' !== $query ? '?' . $query : '' );
-			$localResp = wp_remote_get(
-				$localUrl,
-				array(
-					'timeout'     => 10,
-					'redirection' => 0,
-					'sslverify'   => false,
-					'headers'     => array(
-						'Host'              => $host,
-						'X-Forwarded-Proto' => '' !== $scheme ? $scheme : 'https',
-						'User-Agent'        => 'EvolutionTranslate-Extractor/' . EVOT_VERSION,
-					),
-				)
-			);
-			if ( ! is_wp_error( $localResp ) && 200 === (int) wp_remote_retrieve_response_code( $localResp ) ) {
+			$curlCb    = static function ( $handle ): void {
+				if ( defined( 'CURLOPT_CONNECTTIMEOUT' ) && function_exists( 'curl_setopt' ) ) {
+					@curl_setopt( $handle, CURLOPT_CONNECTTIMEOUT, 3 );
+				}
+			};
+			$hookedCurl = function_exists( 'add_action' ) && function_exists( 'remove_action' );
+			if ( $hookedCurl ) {
+				add_action( 'http_api_curl', $curlCb, 10, 1 );
+			}
+			try {
+				$localResp = wp_remote_get(
+					$localUrl,
+					array(
+						'timeout'     => $timeout,
+						'redirection' => 0,
+						'sslverify'   => false,
+						'headers'     => array(
+							'Host'              => $host,
+							'X-Forwarded-Proto' => '' !== $scheme ? $scheme : 'https',
+							'User-Agent'        => 'EvolutionTranslate-Extractor/' . EVOT_VERSION,
+						),
+					)
+				);
+			} finally {
+				if ( $hookedCurl ) {
+					remove_action( 'http_api_curl', $curlCb, 10 );
+				}
+			}
+
+			if ( is_wp_error( $localResp ) ) {
+				$lErr     = $localResp->get_error_message();
+				$errors[] = 'loopback: ' . $lErr;
+				if ( function_exists( 'set_transient' ) && preg_match( '/refused|could not connect|couldn\'t connect|failed to connect|connection timed out|network is unreachable|cannot assign/i', $lErr ) ) {
+					set_transient( 'evot_loopback_down', 1, 300 );
+				}
+			} else {
+				$lastCode  = (int) wp_remote_retrieve_response_code( $localResp );
 				$localBody = (string) wp_remote_retrieve_body( $localResp );
-				if ( '' !== $localBody && false !== stripos( $localBody, '<html' ) ) {
-					return $localBody;
+				if ( 200 === $lastCode && self::verifyFetchedIdentity( $localBody, $post_id, $targetUrl ) ) {
+					return array(
+						'ok'        => true,
+						'html'      => $localBody,
+						'source'    => 'loopback',
+						'http_code' => 200,
+						'error'     => '',
+					);
+				}
+				if ( 200 === $lastCode ) {
+					$errors[] = '' === trim( $localBody )
+						? 'loopback: empty HTTP 200 body'
+						: 'loopback: identity mismatch (wrong vhost, error/challenge page, or unexpected redirect)';
+				} else {
+					$errors[] = 'loopback: HTTP ' . $lastCode;
 				}
 			}
 		}
 
+		// Tier 2: Public URL fallback with generous timeout & full identity verification.
 		$resp = wp_remote_get(
 			$fetchUrl,
 			array(
-				'timeout'     => 15,
+				'timeout'     => max( 30, $timeout ),
 				'redirection' => 2,
 				'sslverify'   => false,
 				'headers'     => array(
@@ -709,10 +1131,41 @@ final class DomExtractor {
 				),
 			)
 		);
-		if ( is_wp_error( $resp ) || 200 !== (int) wp_remote_retrieve_response_code( $resp ) ) {
-			return '';
+		if ( is_wp_error( $resp ) ) {
+			$errors[] = 'public: ' . $resp->get_error_message();
+		} else {
+			$lastCode = (int) wp_remote_retrieve_response_code( $resp );
+			$pubBody  = (string) wp_remote_retrieve_body( $resp );
+			if ( 200 === $lastCode && self::verifyFetchedIdentity( $pubBody, $post_id, $targetUrl ) ) {
+				return array(
+					'ok'        => true,
+					'html'      => $pubBody,
+					'source'    => 'public',
+					'http_code' => 200,
+					'error'     => '',
+				);
+			}
+			if ( 200 === $lastCode ) {
+				$errors[] = '' === trim( $pubBody )
+					? 'public: empty HTTP 200 body'
+					: 'public: identity mismatch (wrong vhost, error/challenge page, or unexpected redirect)';
+			} else {
+				$errors[] = 'public: HTTP ' . $lastCode;
+			}
 		}
-		return (string) wp_remote_retrieve_body( $resp );
+
+		$errStr = implode( '; ', $errors );
+		if ( '' !== $errStr && function_exists( 'error_log' ) ) {
+			@error_log( '[EvolutionTranslate] Source fetch failed for ' . $targetUrl . ' (' . $errStr . ')' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+		}
+
+		return array(
+			'ok'        => false,
+			'html'      => '',
+			'source'    => 'failed',
+			'http_code' => $lastCode,
+			'error'     => $errStr,
+		);
 	}
 
 	/**
@@ -727,10 +1180,7 @@ final class DomExtractor {
 			return $assets;
 		}
 
-		$bodyHtml = $html;
-		if ( preg_match( '#<body\b[^>]*>([\s\S]*)</body>#i', $html, $bm ) ) {
-			$bodyHtml = $bm[1];
-		}
+		$bodyHtml = self::extractBodyInnerHtml( $html );
 
 		// 1) PDF brochure / spec sheet links.
 		if ( preg_match_all( '#<a\b([^>]*\bhref\s*=\s*(["\'])([^"\']+\.pdf(?:\?[^"\']*)?)\2[^>]*)>(.*?)</a>#is', $bodyHtml, $pm, PREG_SET_ORDER ) ) {
@@ -749,14 +1199,23 @@ final class DomExtractor {
 			}
 		}
 
-		// 2) Content images (`<img src="...">`).
+		// 2) Content images (`<img src="...">`, `<img data-src="...">`, `<img data-lazy-src="...">`).
 		if ( preg_match_all( '#<img\b([^>]*)>#is', $bodyHtml, $im ) ) {
 			foreach ( $im[1] as $attrs ) {
-				if ( ! preg_match( '#\bsrc\s*=\s*(["\'])([^"\']+)\1#i', $attrs, $sm ) ) {
-					continue;
+				$u = '';
+				if ( preg_match( '#(?<![a-z0-9\-_])src\s*=\s*(["\'])([^"\']+)\1#i', $attrs, $sm ) ) {
+					$cand = trim( $sm[2] );
+					if ( '' !== $cand && 0 !== strpos( $cand, 'data:' ) ) {
+						$u = $cand;
+					}
 				}
-				$u = trim( $sm[2] );
-				if ( '' === $u || isset( $seen[ $u ] ) || 0 === strpos( $u, 'data:' ) ) {
+				if ( '' === $u && preg_match( '#(?<![a-z0-9\-_])(?:data-src|data-lazy-src)\s*=\s*(["\'])([^"\']+)\1#i', $attrs, $dsm ) ) {
+					$cand = trim( $dsm[2] );
+					if ( '' !== $cand && 0 !== strpos( $cand, 'data:' ) ) {
+						$u = $cand;
+					}
+				}
+				if ( '' === $u || isset( $seen[ $u ] ) ) {
 					continue;
 				}
 				$seen[ $u ] = true;
@@ -1029,10 +1488,7 @@ final class DomExtractor {
 
 		// 4) Body scan: First mask raw-text `<script>`, `<style>`, and non-opted-in `<template>` blocks atomically
 		//    while explicitly allowing `<template data-evot-translate="1">` for server-side modal/drawer localization (v1.4.0).
-		$bodyHtml = $html;
-		if ( preg_match( '#<body\b[^>]*>([\s\S]*)</body>#i', $html, $bm ) ) {
-			$bodyHtml = $bm[1];
-		}
+		$bodyHtml = self::extractBodyInnerHtml( $html );
 		$bodyHtml = (string) preg_replace_callback(
 			'#<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?</\1\s*>|<template\b([^>]*)>[\s\S]*?</template\s*>#i',
 			static function ( array $m ): string {
@@ -1047,9 +1503,12 @@ final class DomExtractor {
 			$bodyHtml
 		);
 
-		$transAttrs   = self::translatableAttrs();
-		$attrRegex    = self::buildAttrRegex( $transAttrs );
-		$bodyForLeaf  = (string) preg_replace_callback(
+		$transAttrs    = self::translatableAttrs();
+		$attrRegex     = self::buildAttrRegex( $transAttrs );
+		$scanProtNonce = substr( md5( uniqid( 'evot_sp_', true ) ), 0, 8 );
+		$scanProtMap   = array();
+		$bodyMasked    = self::maskProtectedContainers( $bodyHtml, $scanProtNonce, $scanProtMap );
+		$bodyForLeaf   = (string) preg_replace_callback(
 			self::COMPOUND_BLOCK_REGEX,
 			static function ( array $m ) use ( $add, $attrRegex ): string {
 				$tagName = strtolower( $m[1] );
@@ -1076,13 +1535,17 @@ final class DomExtractor {
 				}
 				return '<' . $tagName . $bAttrs . ' data-no-translate="1"></' . $tagName . '>';
 			},
-			$bodyHtml
+			$bodyMasked
 		);
+		if ( ! empty( $scanProtMap ) ) {
+			$bodyForLeaf = strtr( $bodyForLeaf, $scanProtMap );
+		}
 
 		// 5) Lexical scan for remaining leaf text nodes & whitelisted attributes (`alt`, `placeholder`, `aria-label`, `data-evot-*`, opt-in attrs, submit `value`).
 		$tokens       = preg_split( '/(<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|<!--[\s\S]*?-->|<[^>]+>)/is', $bodyForLeaf, -1, PREG_SPLIT_DELIM_CAPTURE );
 		$skipStack    = array();
-		$noTransStack = array();
+		$noTransRoot  = '';
+		$noTransDepth = 0;
 
 		foreach ( (array) $tokens as $tok ) {
 			if ( '' === $tok ) {
@@ -1100,8 +1563,11 @@ final class DomExtractor {
 					if ( ! empty( $skipStack ) && end( $skipStack ) === $tName ) {
 						array_pop( $skipStack );
 					}
-					if ( ! empty( $noTransStack ) && end( $noTransStack ) === $tName ) {
-						array_pop( $noTransStack );
+					if ( $noTransDepth > 0 && $tName === $noTransRoot ) {
+						--$noTransDepth;
+						if ( 0 === $noTransDepth ) {
+							$noTransRoot = '';
+						}
 					}
 					continue;
 				}
@@ -1117,12 +1583,17 @@ final class DomExtractor {
 						continue;
 					}
 
+					if ( $noTransDepth > 0 && self::isImplicitlyClosedBy( $noTransRoot, $tName ) ) {
+						$noTransRoot  = '';
+						$noTransDepth = 0;
+					}
+
 					$isNoTrans  = self::hasNoTranslateAttr( $attrs );
 					$shouldSkip = isset( self::$skipTags[ $tName ] ) && ! ( 'template' === $tName && self::hasTranslateTemplateAttr( $attrs ) );
 					if ( ! $selfClosing ) {
 						if ( $shouldSkip ) {
 							// Keep `<textarea>` inner value untouched, while still extracting its opening-tag whitelisted attrs.
-							if ( 'textarea' === $tName && '' !== $attrRegex && ! $isNoTrans && empty( $noTransStack )
+							if ( 'textarea' === $tName && '' !== $attrRegex && ! $isNoTrans && 0 === $noTransDepth
 								&& false !== strpos( $attrs, '=' ) && preg_match_all( $attrRegex, $attrs, $am, PREG_SET_ORDER )
 							) {
 								foreach ( $am as $attrMatch ) {
@@ -1132,11 +1603,18 @@ final class DomExtractor {
 							$skipStack[] = $tName;
 							continue;
 						}
-						if ( $isNoTrans || ! empty( $noTransStack ) ) {
-							$noTransStack[] = $tName;
+						if ( $noTransDepth > 0 ) {
+							if ( $tName === $noTransRoot ) {
+								++$noTransDepth;
+							}
 							continue;
 						}
-					} elseif ( $isNoTrans || ! empty( $noTransStack ) ) {
+						if ( $isNoTrans ) {
+							$noTransRoot  = $tName;
+							$noTransDepth = 1;
+							continue;
+						}
+					} elseif ( $isNoTrans || $noTransDepth > 0 ) {
 						continue;
 					}
 
@@ -1154,7 +1632,7 @@ final class DomExtractor {
 				continue;
 			}
 
-			if ( ! empty( $skipStack ) || ! empty( $noTransStack ) ) {
+			if ( ! empty( $skipStack ) || $noTransDepth > 0 ) {
 				continue;
 			}
 			$add( $tok, 'body' );
@@ -1241,18 +1719,22 @@ final class DomExtractor {
 					if ( ! $changed ) {
 						return $m[0];
 					}
-					return $m[1] . wp_json_encode( $decoded, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ) . $m[4];
+					$encoded = wp_json_encode( $decoded, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG );
+					if ( ! is_string( $encoded ) || '' === $encoded ) {
+						return $m[0];
+					}
+					return $m[1] . $encoded . $m[4];
 				},
 				$html
 			);
 		}
 
-		// 4) Split `<head>` and `<body>` (also supports standalone HTML fragments without `<body>` such as AJAX modals/cards).
+		// 4) Split `<head>` and `<body>` safely (skips `<body` inside `<head>` scripts/styles/comments; also supports standalone HTML fragments).
 		if ( false === strpos( $html, '<' ) ) {
 			return $html;
 		}
-		$bodyPos = stripos( $html, '<body' );
-		if ( false === $bodyPos ) {
+		$bodyPos = self::findBodyStartOffset( $html );
+		if ( $bodyPos < 0 ) {
 			$headPart = '';
 			$bodyPart = $html;
 		} else {
@@ -1286,9 +1768,12 @@ final class DomExtractor {
 		$attrRegex  = self::buildAttrRegex( $transAttrs );
 		$urlAttrs   = self::urlAttrs();
 
-		// 4A) Q11 First-pass: Compound `<b1>` / `<a1>` block replacement (falls back cleanly to leaf walker if no block hash hit).
+		// 4A) Q11 First-pass: Compound `<b1>` / `<a1>` block replacement (respecting `data-no-translate` / `<pre>` / `<code>` / `<svg>`).
 		if ( ! empty( $map ) ) {
-			$bodyPart = (string) preg_replace_callback(
+			$protNonce = substr( md5( uniqid( 'evot_rp_', true ) ), 0, 8 );
+			$protMap   = array();
+			$bodyPart  = self::maskProtectedContainers( $bodyPart, $protNonce, $protMap );
+			$bodyPart  = (string) preg_replace_callback(
 				self::COMPOUND_BLOCK_REGEX,
 				static function ( array $m ) use ( $lookup, $lang, $homeHost, $isRtl, $attrRegex, $urlAttrs, $map ): string {
 					$tagName = $m[1];
@@ -1312,13 +1797,17 @@ final class DomExtractor {
 				},
 				$bodyPart
 			);
+			if ( ! empty( $protMap ) ) {
+				$bodyPart = strtr( $bodyPart, $protMap );
+			}
 		}
 
 		// 4B) Second-pass: Lexical walker for leaf text nodes, whitelisted attributes, internal links & Q13 media/PDF overrides.
 		$tokens       = preg_split( '/(<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>|<!--[\s\S]*?-->|<[^>]+>)/is', $bodyPart, -1, PREG_SPLIT_DELIM_CAPTURE );
 		$skipStack    = array();
 		$inDoneBlock  = 0;
-		$noTransStack = array();
+		$noTransRoot  = '';
+		$noTransDepth = 0;
 		$outTokens    = array();
 
 		foreach ( (array) $tokens as $tok ) {
@@ -1349,8 +1838,11 @@ final class DomExtractor {
 					if ( ! empty( $skipStack ) && end( $skipStack ) === $tName ) {
 						array_pop( $skipStack );
 					}
-					if ( ! empty( $noTransStack ) && end( $noTransStack ) === $tName ) {
-						array_pop( $noTransStack );
+					if ( $noTransDepth > 0 && $tName === $noTransRoot ) {
+						--$noTransDepth;
+						if ( 0 === $noTransDepth ) {
+							$noTransRoot = '';
+						}
 					}
 					$outTokens[] = $tok;
 					continue;
@@ -1368,6 +1860,11 @@ final class DomExtractor {
 						}
 						$outTokens[] = $tok;
 						continue;
+					}
+
+					if ( $noTransDepth > 0 && self::isImplicitlyClosedBy( $noTransRoot, $tName ) ) {
+						$noTransRoot  = '';
+						$noTransDepth = 0;
 					}
 
 					$isNoTrans = self::hasNoTranslateAttr( $attrs );
@@ -1400,19 +1897,27 @@ final class DomExtractor {
 					if ( ! $selfClosing ) {
 						if ( $shouldSkip ) {
 							// Translate whitelisted opening-tag attrs on `<textarea>` while keeping inner value untouched.
-							if ( 'textarea' === $tName && ! $isNoTrans && empty( $noTransStack ) ) {
+							if ( 'textarea' === $tName && ! $isNoTrans && 0 === $noTransDepth ) {
 								$attrs = self::translateTagAttrs( $attrs, $attrRegex, array(), $map, $lookup, $lang, $homeHost, false );
 							}
 							$skipStack[] = $tName;
 							$outTokens[] = $openStart . $attrs . $openEnd;
 							continue;
 						}
-						if ( $isNoTrans || ! empty( $noTransStack ) ) {
-							$noTransStack[] = $tName;
-							$outTokens[]    = $openStart . $attrs . $openEnd;
+						if ( $noTransDepth > 0 ) {
+							if ( $tName === $noTransRoot ) {
+								++$noTransDepth;
+							}
+							$outTokens[] = $openStart . $attrs . $openEnd;
 							continue;
 						}
-					} elseif ( $isNoTrans || ! empty( $noTransStack ) ) {
+						if ( $isNoTrans ) {
+							$noTransRoot  = $tName;
+							$noTransDepth = 1;
+							$outTokens[]  = $openStart . $attrs . $openEnd;
+							continue;
+						}
+					} elseif ( $isNoTrans || $noTransDepth > 0 ) {
 						$outTokens[] = $openStart . $attrs . $openEnd;
 						continue;
 					}
@@ -1440,7 +1945,7 @@ final class DomExtractor {
 			}
 
 			// Text node.
-			if ( ! empty( $skipStack ) || $inDoneBlock > 0 || ! empty( $noTransStack ) || '' === trim( $tok ) ) {
+			if ( ! empty( $skipStack ) || $inDoneBlock > 0 || $noTransDepth > 0 || '' === trim( $tok ) ) {
 				$outTokens[] = $tok;
 				continue;
 			}
@@ -1514,49 +2019,57 @@ final class DomExtractor {
 	}
 
 	/**
-	 * Swap `<img src="...">` (and strip stale English `srcset`) when a localized image override exists (Q13).
+	 * Swap `<img src="...">`, `data-src`, and `data-lazy-src` (stripping stale English `srcset`/`data-srcset`)
+	 * using backreference-safe `preg_replace_callback()` when a localized image override exists (Q13).
 	 *
 	 * @param string               $attrs    Image tag attributes.
 	 * @param array<string,string> $mediaMap Media replacement map.
 	 */
 	private static function applyImageOverride( string $attrs, array $mediaMap ): string {
-		if ( ! preg_match( '#\bsrc\s*=\s*(["\'])([^"\']+)\1#i', $attrs, $m ) ) {
-			return $attrs;
-		}
-		$replacement = self::matchMediaOverride( $m[2], $mediaMap );
-		if ( null === $replacement ) {
-			return $attrs;
-		}
-		$attrs = (string) preg_replace( '#\bsrcset\s*=\s*(["\']).*?\1#is', '', $attrs );
-		$attrs = (string) preg_replace( '#\bdata-srcset\s*=\s*(["\']).*?\1#is', '', $attrs );
-		return (string) preg_replace(
-			'#(\bsrc\s*=\s*)(["\'])([^"\']+)\2#i',
-			'$1$2' . esc_url( $replacement ) . '$2',
-			$attrs,
-			1
+		$replacedAny = false;
+		$updated     = (string) preg_replace_callback(
+			'#((?<![a-z0-9\-_])(?:src|data-src|data-lazy-src)\s*=\s*)(["\'])([^"\']+)\2#i',
+			static function ( array $m ) use ( $mediaMap, &$replacedAny ): string {
+				$replacement = self::matchMediaOverride( $m[3], $mediaMap );
+				if ( null === $replacement ) {
+					return $m[0];
+				}
+				$replacedAny = true;
+				return $m[1] . $m[2] . esc_url( $replacement ) . $m[2];
+			},
+			$attrs
 		);
+		if ( ! $replacedAny ) {
+			return $attrs;
+		}
+		$updated = (string) preg_replace( '#(?<![a-z0-9\-_])(?:srcset|data-srcset)\s*=\s*(["\']).*?\1#is', '', $updated );
+		return $updated;
 	}
 
 	/**
-	 * Swap `<a href="...pdf">` when a localized PDF brochure override exists (Q13).
+	 * Swap `<a href="...pdf">` using backreference-safe `preg_replace_callback()` when a localized PDF brochure override exists (Q13).
 	 *
 	 * @param string               $attrs    Anchor tag attributes.
 	 * @param array<string,string> $mediaMap Media replacement map.
 	 */
 	private static function applyPdfOverride( string $attrs, array $mediaMap ): string {
-		if ( ! preg_match( '#\bhref\s*=\s*(["\'])([^"\']+)\1#i', $attrs, $m ) ) {
-			return $attrs;
-		}
-		$replacement = self::matchMediaOverride( $m[2], $mediaMap );
-		if ( null === $replacement ) {
-			return $attrs;
-		}
-		$replaced = (string) preg_replace(
-			'#(\bhref\s*=\s*)(["\'])([^"\']+)\2#i',
-			'$1$2' . esc_url( $replacement ) . '$2',
+		$replacedAny = false;
+		$replaced    = (string) preg_replace_callback(
+			'#((?<![a-z0-9\-_])href\s*=\s*)(["\'])([^"\']+)\2#i',
+			static function ( array $m ) use ( $mediaMap, &$replacedAny ): string {
+				$replacement = self::matchMediaOverride( $m[3], $mediaMap );
+				if ( null === $replacement ) {
+					return $m[0];
+				}
+				$replacedAny = true;
+				return $m[1] . $m[2] . esc_url( $replacement ) . $m[2];
+			},
 			$attrs,
 			1
 		);
+		if ( ! $replacedAny ) {
+			return $attrs;
+		}
 		return $replaced . ' data-evot-no-rewrite="1"';
 	}
 
@@ -1634,8 +2147,14 @@ final class DomExtractor {
 			}
 		}
 
-		foreach ( array( 'mainEntity', 'acceptedAnswer', 'itemListElement', 'additionalProperty' ) as $subKey ) {
+		foreach ( array( 'mainEntity', 'acceptedAnswer', 'itemListElement', 'additionalProperty', 'item' ) as $subKey ) {
 			if ( isset( $node[ $subKey ] ) && is_array( $node[ $subKey ] ) ) {
+				if ( 'item' === $subKey && ! isset( $node[ $subKey ]['@type'] ) ) {
+					if ( isset( $node[ $subKey ]['name'] ) && is_string( $node[ $subKey ]['name'] ) ) {
+						$add( wp_strip_all_tags( $node[ $subKey ]['name'] ), 'jsonld' );
+					}
+					continue;
+				}
 				foreach ( $node[ $subKey ] as $k => $v ) {
 					if ( is_int( $k ) && is_array( $v ) ) {
 						self::collectJsonLdStrings( $v, $add );
@@ -1687,8 +2206,18 @@ final class DomExtractor {
 			}
 		}
 
-		foreach ( array( 'mainEntity', 'acceptedAnswer', 'itemListElement', 'additionalProperty' ) as $subKey ) {
+		foreach ( array( 'mainEntity', 'acceptedAnswer', 'itemListElement', 'additionalProperty', 'item' ) as $subKey ) {
 			if ( isset( $node[ $subKey ] ) && is_array( $node[ $subKey ] ) ) {
+				if ( 'item' === $subKey && ! isset( $node[ $subKey ]['@type'] ) ) {
+					if ( isset( $node[ $subKey ]['name'] ) && is_string( $node[ $subKey ]['name'] ) ) {
+						$tr = $lookup( wp_strip_all_tags( $node[ $subKey ]['name'] ) );
+						if ( null !== $tr ) {
+							$node[ $subKey ]['name'] = $tr;
+							$changed                 = true;
+						}
+					}
+					continue;
+				}
 				if ( isset( $node[ $subKey ]['@type'] ) ) {
 					if ( self::translateJsonLdNode( $node[ $subKey ], $lookup, $lang ) ) {
 						$changed = true;

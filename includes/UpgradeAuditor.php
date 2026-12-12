@@ -75,6 +75,8 @@ final class UpgradeAuditor {
 				'class_a_dirty_segments' => 0,
 				'class_b_count'          => 0,
 				'enqueued_jobs'          => 0,
+				'fetch_failed_count'     => 0,
+				'failed_urls'            => array(),
 				'findings_a'             => array(),
 				'findings_b'             => array(),
 				'email_sent_version'     => '',
@@ -109,6 +111,7 @@ final class UpgradeAuditor {
 			'class_a_dirty_segments' => (int) $s['class_a_dirty_segments'],
 			'class_b_count'          => (int) $s['class_b_count'],
 			'enqueued_jobs'          => (int) $s['enqueued_jobs'],
+			'fetch_failed_count'     => (int) ( $s['fetch_failed_count'] ?? 0 ),
 			'started_at'             => (int) $s['started_at'],
 			'finished_at'            => (int) $s['finished_at'],
 			'resolved_at'            => (int) $s['resolved_at'],
@@ -195,6 +198,8 @@ final class UpgradeAuditor {
 			'class_a_dirty_segments' => 0,
 			'class_b_count'          => 0,
 			'enqueued_jobs'          => 0,
+			'fetch_failed_count'     => 0,
+			'failed_urls'            => array(),
 			'findings_a'             => array(),
 			'findings_b'             => array(),
 			'email_sent_version'     => (string) ( $prev['email_sent_version'] ?? '' ),
@@ -240,6 +245,8 @@ final class UpgradeAuditor {
 			'class_a_dirty_segments' => 0,
 			'class_b_count'          => 0,
 			'enqueued_jobs'          => 0,
+			'fetch_failed_count'     => 0,
+			'failed_urls'            => array(),
 			'findings_a'             => array(),
 			'findings_b'             => array(),
 			'email_sent_version'     => (string) ( $prev['email_sent_version'] ?? '' ),
@@ -254,8 +261,13 @@ final class UpgradeAuditor {
 		if ( $runSync ) {
 			$guard = 0;
 			do {
-				$state = self::runTick();
+				$prevCursor = (int) ( $state['cursor'] ?? 0 );
+				$state      = self::runTick();
 				++$guard;
+				// Break cleanly if lock is held by another worker (no cursor progress) to prevent tight spin.
+				if ( 'running' === (string) ( $state['status'] ?? '' ) && (int) ( $state['cursor'] ?? 0 ) <= $prevCursor ) {
+					break;
+				}
 			} while ( 'running' === (string) ( $state['status'] ?? '' ) && $guard < 60 );
 		} else {
 			self::scheduleNextTick( 5 );
@@ -293,6 +305,34 @@ final class UpgradeAuditor {
 		if ( ! $hasStaleA ) {
 			return;
 		}
+
+		// Blog-home (`post_id === 0` when `page_on_front = 0`) is not stored in `wp_evot_queue`;
+		// keep it in `findings_a` until coverage actually reaches 100% (never clear on `indexation_gate_pct = 0` or partial 96%!).
+		$remainingHome = array();
+		foreach ( (array) $state['findings_a'] as $fa ) {
+			if ( 0 === (int) ( $fa['post_id'] ?? -1 ) ) {
+				$stillDirtyLangs = array();
+				foreach ( (array) ( $fa['langs'] ?? array() ) as $lc ) {
+					if ( BundleStore::getCoverage( (string) $lc, 0 ) < 100.0 ) {
+						$stillDirtyLangs[] = (string) $lc;
+					}
+				}
+				if ( ! empty( $stillDirtyLangs ) ) {
+					$fa['langs']     = $stillDirtyLangs;
+					$remainingHome[] = $fa;
+				}
+			}
+		}
+
+		if ( ! empty( $remainingHome ) ) {
+			$state['findings_a']             = $remainingHome;
+			$state['class_a_pages']          = count( $remainingHome );
+			$state['class_a_dirty_segments'] = (int) ( $remainingHome[0]['dirty_count'] ?? 0 );
+			$state['enqueued_jobs']          = 0;
+			update_option( self::STATE_OPT, $state, false );
+			return;
+		}
+
 		if ( empty( $state['resolved_at'] ) ) {
 			$state['resolved_at']       = time();
 			$state['resolved_pages']    = max( (int) $state['class_a_pages'], count( (array) $state['findings_a'] ) );
@@ -426,13 +466,14 @@ final class UpgradeAuditor {
 			return $state;
 		}
 
-		// 60-second transient lock prevents overlapping ticks on busy sites.
+		// Dynamic lock TTL covering configured fetch_timeout prevents overlapping ticks on slow Elementor sites.
+		$lockTtl = max( 90, (int) Options::get( 'fetch_timeout', 30 ) * 2 + 30 );
 		if ( function_exists( 'get_transient' ) && get_transient( self::LOCK_KEY ) ) {
 			self::scheduleNextTick( 20 );
 			return $state;
 		}
 		if ( function_exists( 'set_transient' ) ) {
-			set_transient( self::LOCK_KEY, 1, 60 );
+			set_transient( self::LOCK_KEY, 1, $lockTtl );
 		}
 
 		$t0 = microtime( true );
@@ -452,6 +493,9 @@ final class UpgradeAuditor {
 				if ( $processed > 0 && ( microtime( true ) - $t0 ) >= self::MAX_TICK_SEC ) {
 					break;
 				}
+				if ( function_exists( 'set_transient' ) ) {
+					set_transient( self::LOCK_KEY, 1, $lockTtl );
+				}
 				$pid    = (int) $queueIds[ $cursor ];
 				$srcUrl = $pid > 0 && function_exists( 'get_permalink' ) ? (string) get_permalink( $pid ) : home_url( '/' );
 				$title  = $pid > 0 && function_exists( 'get_the_title' ) ? (string) get_the_title( $pid ) : 'Homepage';
@@ -459,31 +503,62 @@ final class UpgradeAuditor {
 					$title = $pid > 0 ? ( 'Post #' . $pid ) : 'Homepage';
 				}
 
-				$rawHtml = '';
+				$rawHtml     = '';
+				$canWriteCov = true;
+				$extractOpts = array();
 				if ( null !== $htmlFetcher ) {
 					$rawHtml = (string) $htmlFetcher( $pid, $srcUrl );
 				} else {
-					$rawHtml = DomExtractor::fetchSourceHtml( Router::urlForLang( $srcUrl, Router::sourceLang() ) );
-					if ( '' === $rawHtml && $pid > 0 && function_exists( 'get_post' ) ) {
-						$pObj = get_post( $pid );
-						if ( $pObj ) {
-							$rawHtml = DomExtractor::buildLocalPostHtml( $pObj );
+					$fetchDet = DomExtractor::fetchSourceHtmlDetailed( Router::urlForLang( $srcUrl, Router::sourceLang() ), $pid );
+					if ( ! empty( $fetchDet['ok'] ) && '' !== (string) $fetchDet['html'] ) {
+						$rawHtml     = (string) $fetchDet['html'];
+						$extractOpts = array(
+							'fetch_source'    => (string) ( $fetchDet['source'] ?? 'loopback' ),
+							'fetch_http_code' => (int) ( $fetchDet['http_code'] ?? 200 ),
+							'fetch_ok'        => true,
+						);
+					} else {
+						// Slow/failed fetch during audit MUST NOT overwrite persisted coverage.php; record failure visibly!
+						$canWriteCov                 = false;
+						$state['fetch_failed_count'] = (int) ( $state['fetch_failed_count'] ?? 0 ) + 1;
+						if ( count( (array) ( $state['failed_urls'] ?? array() ) ) < 50 ) {
+							$state['failed_urls'][] = array(
+								'post_id'   => $pid,
+								'title'     => mb_substr( $title, 0, 80, 'UTF-8' ),
+								'url'       => $srcUrl,
+								'source'    => (string) ( $fetchDet['source'] ?? 'failed' ),
+								'http_code' => (int) ( $fetchDet['http_code'] ?? 0 ),
+								'error'     => (string) ( $fetchDet['error'] ?? 'Source fetch failed' ),
+							);
 						}
 					}
 				}
 
 				if ( '' !== trim( $rawHtml ) ) {
-					// Class A: Directly translatable dirty segments / sub-gate coverage.
-					$bundle     = DomExtractor::extractBundle( $pid, $srcUrl, $targetLangs, $rawHtml );
+					// Class A: Directly translatable dirty segments / sub-gate coverage (preserving suspicious_drop protection!).
+					$bundle = DomExtractor::extractBundle( $pid, $srcUrl, $targetLangs, $rawHtml, $canWriteCov, $extractOpts );
+					if ( ! empty( $bundle['suspicious_drop'] ) ) {
+						$state['fetch_failed_count'] = (int) ( $state['fetch_failed_count'] ?? 0 ) + 1;
+						if ( count( (array) ( $state['failed_urls'] ?? array() ) ) < 50 ) {
+							$state['failed_urls'][] = array(
+								'post_id'   => $pid,
+								'title'     => mb_substr( $title, 0, 80, 'UTF-8' ),
+								'url'       => $srcUrl,
+								'source'    => (string) ( $bundle['fetch_source'] ?? 'loopback' ),
+								'http_code' => (int) ( $bundle['fetch_http_code'] ?? 200 ),
+								'error'     => (string) ( $bundle['fetch_error'] ?? 'Suspicious segment drop' ),
+							);
+						}
+					}
 					$dirtyLangs = array();
 					$maxDirty   = 0;
 					$minCov     = 100.0;
 					foreach ( $targetLangs as $lc ) {
 						$st    = $bundle['lang_status'][ $lc ] ?? array();
 						$dCnt  = (int) ( $st['dirty_count'] ?? 0 );
-						$cPct  = (float) ( $st['coverage_pct'] ?? 100.0 );
+						$cPct  = isset( $st['coverage_pct'] ) ? (float) $st['coverage_pct'] : 100.0;
 						$tCnt  = (int) ( $st['total'] ?? 0 );
-						if ( $tCnt > 0 && ( $dCnt > 0 || ( $gate > 0 && $cPct < (float) $gate ) ) ) {
+						if ( ! empty( $st['fetch_ok'] ) && $tCnt > 0 && ( $dCnt > 0 || ( $gate > 0 && $cPct < (float) $gate ) ) ) {
 							$dirtyLangs[] = $lc;
 							if ( $dCnt > $maxDirty ) {
 								$maxDirty = $dCnt;
@@ -509,6 +584,7 @@ final class UpgradeAuditor {
 								'langs'        => $dirtyLangs,
 								'dirty_count'  => $maxDirty,
 								'min_coverage' => $minCov,
+								'enqueued'     => $pid > 0,
 							);
 						}
 					}

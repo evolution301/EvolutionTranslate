@@ -390,6 +390,7 @@ final class Admin {
 		$opts           = Options::all();
 		$pendingSummary = QueueWorker::getPendingSummary( 30 );
 		$pendingPosts   = (int) ( $pendingSummary['pending_posts'] ?? 0 );
+		$pendingJobs    = (int) ( $pendingSummary['pending_jobs'] ?? 0 );
 		$stats          = BundleStore::stats();
 		$catalog        = Languages::catalog();
 		$targets    = Options::targetLangs();
@@ -485,7 +486,7 @@ final class Admin {
 					<div class="evos-masthead__actions">
 						<button type="button" class="evos-btn evos-btn--sec" id="evotBtnScanCompile">扫描覆盖率 &amp; 重编译快照</button>
 						<button type="button" class="evos-btn evos-btn--pri" id="evotBtnRunQueue">
-							推进待译队列 (<span class="evos-num" id="evotQueueBadge"><?php echo (int) $stats['queue']['pending']; ?></span>)
+							推进待译队列 (<span class="evos-num" id="evotQueueBadge"><?php echo (int) $pendingJobs; ?></span>)
 						</button>
 					</div>
 				</div>
@@ -558,7 +559,7 @@ final class Admin {
 									<span class="evos-chip">已完成 <?php echo (int) $stats['queue']['done']; ?></span>
 								</div>
 								<div class="evos-lbl evos-mt-10">异步新文章待译队列</div>
-								<div class="evos-kpi-sm evos-num"><?php echo (int) $stats['queue']['pending']; ?> 项</div>
+								<div class="evos-kpi-sm evos-num"><?php echo (int) $pendingJobs; ?> 项（<?php echo (int) $pendingPosts; ?> 篇）</div>
 							</div>
 
 							<div class="evos-card">
@@ -662,7 +663,7 @@ final class Admin {
 						<div class="evos-card evos-mt-14" id="evotAuditCard" data-audit-status="<?php echo esc_attr( $auStatus ); ?>">
 							<div class="evos-card__head">
 								<div>
-									<h2>全站漏翻与 data-* 属性体检中心（v1.4.3）</h2>
+									<h2>全站漏翻与 data-* 属性体检中心（v1.4.4）</h2>
 									<p class="evos-hint">插件升级后自动异步分片巡检（打开本页自动每 2 秒静默推进直至完成），仅 A 类待译页标红；B 类经外语页二次核验消误报并默认折叠展示。</p>
 								</div>
 								<span class="evos-chip" id="evotAuditStatusChip">
@@ -699,6 +700,13 @@ final class Admin {
 									正在后台自动分片推进体检（<?php echo esc_html( $auScanLabel ); ?>），保持本页打开将每 2 秒静默推进一批直至完成…
 								<?php endif; ?>
 							</div>
+
+							<?php $auFetchFailed = (int) ( $auditState['fetch_failed_count'] ?? 0 ); ?>
+							<?php if ( $auFetchFailed > 0 && ! $auIsRunning ) : ?>
+								<p class="evos-hint evos-mt-10" style="color:#B45309;margin-bottom:0;">
+									提示：本次扫描中有 <strong><?php echo $auFetchFailed; ?></strong> 个页面抓取失败或触发保护（已自动保留原覆盖率，未被降级）；可在「AI 接管 &amp; 自动队列」调高源页抓取超时或使用 <code>POST /recheck</code> 传入 HTML 精准复检。
+								</p>
+							<?php endif; ?>
 
 							<?php if ( $auResolved && ! $auIsRunning ) : ?>
 								<?php $auResPages = (int) ( $auditState['resolved_pages'] ?? 0 ); ?>
@@ -858,7 +866,7 @@ final class Admin {
 						<form method="post" action="options.php" class="evos-form">
 							<?php settings_fields( 'evot_settings_group' ); ?>
 							<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_form_submit]" value="1" />
-							<?php foreach ( array( 'enabled', 'switcher_show_flags', 'switcher_auto_menu', 'switcher_floating_on', 'browser_lang_hint', 'compat_trp_shortcode' ) as $tf ) : ?>
+							<?php foreach ( array( 'enabled', 'target_langs', 'switcher_show_flags', 'switcher_auto_menu', 'switcher_floating_on', 'browser_lang_hint', 'compat_trp_shortcode' ) as $tf ) : ?>
 								<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_tab_fields][]" value="<?php echo esc_attr( $tf ); ?>" />
 							<?php endforeach; ?>
 
@@ -1100,6 +1108,7 @@ final class Admin {
 										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[transcreation_seo]" value="1" <?php checked( 1, (int) $opts['transcreation_seo'] ); ?> /> 开启 Track A 母语买家搜索词重构（严控 Title &le;65c / Meta &le;158c 防截断）</label>
 										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[cf7_attribution]" value="1" <?php checked( 1, (int) $opts['cf7_attribution'] ); ?> /> 开启 CF7 表单反馈语种本地化 + 销售询盘邮件自动追加访客语种标签</label>
 										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[seo_hreflang]" value="1" <?php checked( 1, (int) $opts['seo_hreflang'] ); ?> /> 自动注入达标语种 <code>hreflang</code> + <code>x-default</code> 与多语 Canonical</label>
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[seo_translate_meta]" value="1" <?php checked( 1, (int) $opts['seo_translate_meta'] ); ?> /> 自动翻译页面 <code>&lt;title&gt;</code>、<code>meta description</code> 与 OpenGraph 标题描述</label>
 										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[seo_translate_jsonld]" value="1" <?php checked( 1, (int) $opts['seo_translate_jsonld'] ); ?> /> 自动本地化 <code>FAQPage</code> / <code>Product</code> / <code>BreadcrumbList</code> JSON-LD</label>
 										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[seo_translate_alt]" value="1" <?php checked( 1, (int) $opts['seo_translate_alt'] ); ?> /> 自动母语化图片 <code>alt</code> 与输入框 <code>placeholder</code></label>
 										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[sitemap_multilang]" value="1" <?php checked( 1, (int) $opts['sitemap_multilang'] ); ?> /> 自动将完稿外语 URL 注入 Rank Math / 站点 XML Sitemap</label>
@@ -1170,6 +1179,7 @@ final class Admin {
 									<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_form_submit]" value="1" />
 									<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_tab_fields][]" value="notify_mode" />
 									<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_tab_fields][]" value="remote_api_enabled" />
+									<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_tab_fields][]" value="trust_cloudflare_ip" />
 
 									<div class="evos-card__head">
 										<h2>远程 API 安全护栏（防爆破限流 + IP 白名单）</h2>
@@ -1182,6 +1192,9 @@ final class Admin {
 									<div class="evos-field evos-mt-8">
 										<label class="evos-lbl">可选来源 IP / CIDR 白名单（留空不限，支持逗号分隔，如 <code>1.2.3.4, 203.0.113.0/24</code>）</label>
 										<input type="text" name="<?php echo esc_attr( Options::OPT ); ?>[remote_api_ip_allowlist]" value="<?php echo esc_attr( (string) ( $opts['remote_api_ip_allowlist'] ?? '' ) ); ?>" placeholder="留空则允许携带有效 X-EvolutionTranslate-Key 的任意来源 IP" class="evos-input evos-mono" />
+									</div>
+									<div class="evos-checks-stack evos-mt-8">
+										<label><input type="checkbox" name="<?php echo esc_attr( Options::OPT ); ?>[trust_cloudflare_ip]" value="1" <?php checked( 1, (int) ( $opts['trust_cloudflare_ip'] ?? 0 ) ); ?> /> 信任 Cloudflare <code>CF-Connecting-IP</code>（仅当源站已防火墙锁死、仅允许 Cloudflare 回源时开启）</label>
 									</div>
 
 									<div class="evos-divider"></div>
@@ -1255,6 +1268,7 @@ final class Admin {
 									<?php settings_fields( 'evot_settings_group' ); ?>
 									<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_form_submit]" value="1" />
 									<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_tab_fields][]" value="auto_translate_posts" />
+									<input type="hidden" name="<?php echo esc_attr( Options::OPT ); ?>[_evot_tab_fields][]" value="auto_translate_types" />
 
 									<div class="evos-card__head">
 										<h2>模式 B · 纯 API 全站托管 &amp; 语义自动引擎</h2>
@@ -1289,7 +1303,7 @@ final class Admin {
 										</div>
 									</div>
 
-									<div class="evos-grid-2 evos-mt-10">
+									<div class="evos-grid-3 evos-mt-10">
 										<div class="evos-field">
 											<label class="evos-lbl">API Key（已保存密钥自动掩码保护）</label>
 											<input type="password" name="<?php echo esc_attr( Options::OPT ); ?>[llm_api_key]" id="evotLlmApiKeyInput" value="<?php echo ! empty( $opts['llm_api_key'] ) ? 'sk-••••••••••••••••' : ''; ?>" placeholder="sk-... / AQ..." class="evos-input evos-mono" autocomplete="new-password" />
@@ -1297,6 +1311,10 @@ final class Admin {
 										<div class="evos-field">
 											<label class="evos-lbl">每次 Cron 推进篇数</label>
 											<input type="number" min="1" max="10" name="<?php echo esc_attr( Options::OPT ); ?>[queue_batch_size]" value="<?php echo (int) $opts['queue_batch_size']; ?>" class="evos-input evos-mono" />
+										</div>
+										<div class="evos-field">
+											<label class="evos-lbl">源页抓取超时上限 (10–120 秒)</label>
+											<input type="number" min="10" max="120" name="<?php echo esc_attr( Options::OPT ); ?>[fetch_timeout]" value="<?php echo (int) ( $opts['fetch_timeout'] ?? 30 ); ?>" class="evos-input evos-mono" />
 										</div>
 									</div>
 

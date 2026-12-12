@@ -290,13 +290,14 @@ final class LlmClient {
 	/**
 	 * Translate an entire page's dirty segments in coherent page-aware batches.
 	 *
-	 * @param string                                                  $lang        Target language code.
-	 * @param array<int,array{seg_hash:string,ctx:string,source:string}> $dirtyItems Untranslated segments.
-	 * @param string                                                  $pageSummary Page title / URL context.
-	 * @param array<string,mixed>                                     $overrides   Optional runtime overrides.
+	 * @param string                                                  $lang              Target language code.
+	 * @param array<int,array{seg_hash:string,ctx:string,source:string}> $dirtyItems     Untranslated segments.
+	 * @param string                                                  $pageSummary       Page title / URL context.
+	 * @param array<string,mixed>                                     $overrides         Optional runtime overrides.
+	 * @param callable|null                                           $onChunkTranslated Optional `function(array $chunkTranslations, array $chunk): void` callback for incremental persistence.
 	 * @return array{ok:bool,translations:array<string,string>,error:string,repaired?:int,rejected?:int}
 	 */
-	public static function translateBundle( string $lang, array $dirtyItems, string $pageSummary = '', array $overrides = array() ): array {
+	public static function translateBundle( string $lang, array $dirtyItems, string $pageSummary = '', array $overrides = array(), ?callable $onChunkTranslated = null ): array {
 		if ( empty( $dirtyItems ) ) {
 			return array( 'ok' => true, 'translations' => array(), 'error' => '', 'repaired' => 0, 'rejected' => 0 );
 		}
@@ -323,6 +324,9 @@ final class LlmClient {
 			}
 			foreach ( $res['translations'] as $h => $tr ) {
 				$merged[ $h ] = $tr;
+			}
+			if ( null !== $onChunkTranslated && ! empty( $res['translations'] ) ) {
+				$onChunkTranslated( $res['translations'], $chunk );
 			}
 			$totalRepaired += (int) ( $res['repaired'] ?? 0 );
 			$totalRejected += (int) ( $res['rejected'] ?? 0 );
@@ -555,9 +559,19 @@ final class LlmClient {
 		$code = (int) ( $res['http_code'] ?? 0 );
 		$err  = strtolower( (string) ( $res['error'] ?? '' ) );
 
-		// If a gateway rejects optional `reasoning_effort` or `thinkingConfig` (HTTP 400), retry cleanly without them.
+		// If a gateway rejects `response_format` / `json_object` directly, retry cleanly without effort tuning & JSON mode.
+		if ( $jsonMode && ( false !== strpos( $err, 'response_format' ) || false !== strpos( $err, 'json_object' ) || false !== strpos( $err, 'responsemimetype' ) ) ) {
+			return self::dispatchHttp( $sysPrompt, $userPrompt, $overrides, false, false, $temperature );
+		}
+
+		// If a gateway rejects optional `reasoning_effort` or `thinkingConfig` (HTTP 400), retry cleanly without them;
+		// if the gateway STILL returns HTTP 400 with JSON mode enabled, drop `response_format` as a final fallback.
 		if ( 400 === $code || false !== strpos( $err, 'reasoning_effort' ) || false !== strpos( $err, 'thinking' ) || false !== strpos( $err, 'unknown' ) ) {
-			return self::dispatchHttp( $sysPrompt, $userPrompt, $overrides, false, $jsonMode, $temperature );
+			$retry1 = self::dispatchHttp( $sysPrompt, $userPrompt, $overrides, false, $jsonMode, $temperature );
+			if ( ! $retry1['ok'] && $jsonMode && 400 === (int) ( $retry1['http_code'] ?? 0 ) && empty( $retry1['no_retry'] ) ) {
+				return self::dispatchHttp( $sysPrompt, $userPrompt, $overrides, false, false, $temperature );
+			}
+			return $retry1;
 		}
 
 		// Retry once on transient 429 / 5xx / empty-response truncation while keeping effort/thinking tuning intact.

@@ -183,7 +183,8 @@ final class FrontendSwitcher {
 			foreach ( $items as $it ) {
 				$actCls  = $it['active'] ? ' is-active' : '';
 				$ariaCur = $it['active'] ? ' aria-current="page"' : '';
-				$links[] = '<a class="evot-sw-inline__link' . $actCls . '" href="' . esc_url( $it['url'] ) . '" hreflang="' . esc_attr( $it['href'] ) . '" data-evot-no-rewrite="1"' . $ariaCur . '>'
+				$relAttr = ( ! $it['active'] && empty( $it['indexable'] ) ) ? ' rel="nofollow"' : '';
+				$links[] = '<a class="evot-sw-inline__link' . $actCls . '" href="' . esc_url( $it['url'] ) . '" hreflang="' . esc_attr( $it['href'] ) . '"' . $relAttr . ' data-evot-no-rewrite="1"' . $ariaCur . '>'
 					. $it['flag'] . '<span>' . esc_html( $it['label'] ) . '</span></a>';
 			}
 			return '<nav class="evot-switcher evot-sw-inline" aria-label="Language switcher" data-no-translate="1" translate="no" style="border-radius:' . $radius . 'px;">'
@@ -197,7 +198,8 @@ final class FrontendSwitcher {
 			foreach ( $items as $it ) {
 				$actCls  = $it['active'] ? ' is-active' : '';
 				$ariaCur = $it['active'] ? ' aria-current="page"' : '';
-				$cards  .= '<a class="evot-sw-grid__item' . $actCls . '" href="' . esc_url( $it['url'] ) . '" hreflang="' . esc_attr( $it['href'] ) . '" data-evot-no-rewrite="1" style="border-radius:' . $radius . 'px;"' . $ariaCur . '>'
+				$relAttr = ( ! $it['active'] && empty( $it['indexable'] ) ) ? ' rel="nofollow"' : '';
+				$cards  .= '<a class="evot-sw-grid__item' . $actCls . '" href="' . esc_url( $it['url'] ) . '" hreflang="' . esc_attr( $it['href'] ) . '"' . $relAttr . ' data-evot-no-rewrite="1" style="border-radius:' . $radius . 'px;"' . $ariaCur . '>'
 					. $it['flag'] . '<span>' . esc_html( $it['label'] ) . '</span></a>';
 			}
 			return '<nav class="evot-switcher evot-sw-grid" aria-label="Language switcher" data-no-translate="1" translate="no">' . $cards . '</nav>';

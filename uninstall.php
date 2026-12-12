@@ -21,6 +21,8 @@ wp_clear_scheduled_hook( 'evot_notify_daily' );
 delete_site_transient( 'evolutiontranslate_github_release' );
 delete_transient( 'evot_upgrade_audit_lock' );
 delete_transient( 'evot_theme_fp_throttle' );
+delete_transient( 'evot_queue_lock' );
+delete_transient( 'evot_loopback_down' );
 
 if ( $evot_wipe ) {
 	global $wpdb;

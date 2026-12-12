@@ -437,8 +437,27 @@ final class FormBridge {
 	 */
 	public static function injectHiddenLangFields( array $fields ): array {
 		$fields['_evot_lang'] = Router::currentLang();
-		$fields['_evot_url']  = home_url( Router::originalUri() );
+		$fields['_evot_url']  = Router::absoluteOriginalUrl();
 		return $fields;
+	}
+
+	/**
+	 * Validate submitted `_evot_url` / `HTTP_REFERER` strictly against same-origin host to prevent phishing URL injection into sales emails.
+	 */
+	private static function safeSubmittedSourceUrl(): string {
+		$candidates = array();
+		if ( ! empty( $_POST['_evot_url'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
+			$candidates[] = esc_url_raw( wp_unslash( (string) $_POST['_evot_url'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		}
+		if ( ! empty( $_SERVER['HTTP_REFERER'] ) ) {
+			$candidates[] = esc_url_raw( (string) $_SERVER['HTTP_REFERER'] );
+		}
+		foreach ( $candidates as $cand ) {
+			if ( '' !== $cand && DomExtractor::isSameOriginUrl( $cand ) ) {
+				return $cand;
+			}
+		}
+		return '';
 	}
 
 	/**
@@ -456,7 +475,7 @@ final class FormBridge {
 		}
 		$ref = isset( $_SERVER['HTTP_REFERER'] ) ? (string) $_SERVER['HTTP_REFERER'] : '';
 		if ( '' !== $ref ) {
-			$path = (string) parse_url( $ref, PHP_URL_PATH );
+			$path = Router::stripHomePath( (string) parse_url( $ref, PHP_URL_PATH ) );
 			if ( preg_match( '#^/([a-z]{2})(/|$)#i', $path, $m ) ) {
 				$cand = strtolower( $m[1] );
 				if ( in_array( $cand, Options::targetLangs(), true ) ) {
@@ -499,9 +518,7 @@ final class FormBridge {
 		$lang = self::detectSubmissionLang();
 		$info = Languages::get( $lang );
 		$lbl  = $info ? "{$info['native']} [{$info['upper']}]" : strtoupper( $lang );
-		$url  = ! empty( $_POST['_evot_url'] ) // phpcs:ignore WordPress.Security.NonceVerification.Missing
-			? esc_url_raw( wp_unslash( (string) $_POST['_evot_url'] ) ) // phpcs:ignore WordPress.Security.NonceVerification.Missing
-			: ( isset( $_SERVER['HTTP_REFERER'] ) ? esc_url_raw( (string) $_SERVER['HTTP_REFERER'] ) : '' );
+		$url  = self::safeSubmittedSourceUrl();
 
 		$posted_data['evot_visitor_lang'] = $lbl . ( '' !== $url ? ' — ' . $url : '' );
 		return $posted_data;
@@ -534,9 +551,7 @@ final class FormBridge {
 		$lang = self::detectSubmissionLang();
 		$info = Languages::get( $lang );
 		$lbl  = $info ? "{$info['native']} ({$info['name_en']}) [{$info['upper']}]" : strtoupper( $lang );
-		$url  = ! empty( $_POST['_evot_url'] ) // phpcs:ignore WordPress.Security.NonceVerification.Missing
-			? esc_url_raw( wp_unslash( (string) $_POST['_evot_url'] ) ) // phpcs:ignore WordPress.Security.NonceVerification.Missing
-			: ( isset( $_SERVER['HTTP_REFERER'] ) ? esc_url_raw( (string) $_SERVER['HTTP_REFERER'] ) : '' );
+		$url  = self::safeSubmittedSourceUrl();
 
 		$isHtml = false !== stripos( (string) ( $components['additional_headers'] ?? '' ), 'text/html' )
 			|| false !== stripos( $components['body'], '<br' )

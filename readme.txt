@@ -4,7 +4,7 @@ Tags: translation, multilingual, seo, hreflang, ai-localization
 Requires at least: 5.8
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 1.4.3
+Stable tag: 1.4.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -15,6 +15,12 @@ AI-native whole-page semantic localization engine with O(1) compiled PHP snapsho
 EvolutionTranslate replaces bloated legacy translation plugins with an O(1) zero-SQL compiled snapshot architecture, whole-sentence inline-tag reordering, a 95% Readiness Indexation Gate, Contact Form 7 inquiry language attribution, and native EvolutionCache synergy.
 
 == Changelog ==
+
+= 1.4.4 =
+* Fixed slow-site / Elementor coverage-0 noindex deadlock: `extractBundle()` exposes explicit `fetch_ok` (strictly excluding `total=0` and `suspicious_drop`), `fetch_source`, `fetch_error`, `stale`, `total_segments`/`translated_segments`, and returns `coverage_pct: null` (never fake `0` or injected `js_ui` on failed fetches).
+* Made `/batches` strictly read-only by default (`recheck=0`) with full pagination (`page`/`offset`/`post_ids`/`post_type`/`queue_first`, `window_clean_has_more` reason, `fetch_ok: true`/`fetch_source: 'js_registry'` for `js_ui`), added `POST /recheck` (with `force: true` baseline override), strict `POST /push` validation, and strict `fetch_ok && total > 0 && dirty_count === 0` queue completion (preserving blog-home audit findings until 100%).
+* Hardened `verifyFetchedIdentity()` across both loopback and public tiers (rejecting 404/Cloudflare/wp-login, ignoring fake `<body>` in `<head>` scripts/comments, trusting matching `postid`/`page-id` with custom canonicals, 3s loopback connect timeout + negative cache), hooked `elementor/document/after_save`, added Yoast/AIOSEO + excerpt-only save protection, and guarded Elementor/large-baseline local recalc.
+* Fixed Admin Tab 4 `seo_translate_meta` checkbox, `$noTransStack` unclosed-child & HTML5 implicit-close (`<p data-no-translate>`) leaks, `Router` active-only prefix stripping & `?utm_source` 301 redirect loop + subdirectory support, `flock` atomic `coverage.php`, atomic SQL upserts (`wpdb::prepare()`-safe `LEFT(source_text, 6) = '[hash:'`), full `media-{pid}.php` rebuild in `POST /snapshots/compile`, `JSON_HEX_TAG` + `BreadcrumbList` `item.name`, `Rest::clientIp()` anti-spoofing, Arabic RTL on `noindex` pages, same-origin `_evot_url`, and O1-O4 batch/cache/incremental chunk optimizations (519 regression assertions).
 
 = 1.4.3 =
 * Added automatic 2-second silent AJAX polling (`POST /audit/tick`) whenever the Dashboard opens during a `running` audit, collapsed Class-B developer hints into a neutral `<details>` panel, exposed `has_b_hints`, and archived cleared Class-A items into `resolved_history`.

@@ -69,8 +69,9 @@ final class Router {
 		$uri                      = isset( $_SERVER['REQUEST_URI'] ) ? (string) $_SERVER['REQUEST_URI'] : '/';
 		self::$originalRequestUri = $uri;
 
-		$parsedPath = (string) parse_url( $uri, PHP_URL_PATH );
+		$parsedPath = self::stripHomePath( (string) parse_url( $uri, PHP_URL_PATH ) );
 		$query      = (string) parse_url( $uri, PHP_URL_QUERY );
+		$homePath   = self::homePath();
 
 		if ( self::isExcludedPath( $parsedPath ) ) {
 			return;
@@ -87,7 +88,7 @@ final class Router {
 				// Enforce trailing slash on bare `/ar` -> `/ar/` for clean canonicals (GET/HEAD only).
 				$method = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
 				if ( ! isset( $m[2] ) && in_array( $method, array( 'GET', 'HEAD' ), true ) ) {
-					$target = '/' . $cand . '/' . ( '' !== $query ? '?' . $query : '' );
+					$target = $homePath . '/' . $cand . '/' . ( '' !== $query ? '?' . $query : '' );
 					header( 'Location: ' . $target, true, 301 );
 					exit;
 				}
@@ -95,7 +96,7 @@ final class Router {
 				$rest = isset( $m[2] ) ? (string) $m[2] : '';
 				if ( self::isExcludedPath( '/' . ltrim( $rest, '/' ) ) ) {
 					// e.g. `/ar/wp-json/...` -> strip prefix cleanly so REST endpoints still resolve!
-					$_SERVER['REQUEST_URI'] = '/' . ltrim( $rest, '/' ) . ( '' !== $query ? '?' . $query : '' );
+					$_SERVER['REQUEST_URI'] = $homePath . '/' . ltrim( $rest, '/' ) . ( '' !== $query ? '?' . $query : '' );
 					self::$currentLang      = $cand;
 					return;
 				}
@@ -103,7 +104,7 @@ final class Router {
 				self::$currentLang         = $cand;
 				self::$isTranslatedRequest = true;
 
-				$strippedPath             = '/' . ltrim( $rest, '/' );
+				$strippedPath             = $homePath . '/' . ltrim( $rest, '/' );
 				self::$strippedRequestUri = $strippedPath . ( '' !== $query ? '?' . $query : '' );
 
 				// Strip `/<lang>` ONLY while `WP::parse_request()` runs, then immediately restore `$_SERVER['REQUEST_URI']`!
@@ -199,7 +200,47 @@ final class Router {
 	}
 
 	/**
-	 * Keep `/<lang>/` prefix intact during WordPress canonical redirects (e.g. missing trailing slash).
+	 * Normalized subdirectory install path from WordPress `home` option (e.g. `'/blog'` or `''`).
+	 */
+	public static function homePath(): string {
+		$hp = rtrim( (string) parse_url( (string) get_option( 'home' ), PHP_URL_PATH ), '/' );
+		return '' !== $hp ? $hp : '';
+	}
+
+	/**
+	 * Strip WordPress subdirectory install prefix (`homePath()`) from a request/URL path without false-stripping sibling slugs.
+	 */
+	public static function stripHomePath( string $path ): string {
+		$path     = '/' . ltrim( $path, '/' );
+		$homePath = self::homePath();
+		if ( '' !== $homePath && ( $path === $homePath || 0 === strpos( $path, $homePath . '/' ) ) ) {
+			$path = substr( $path, strlen( $homePath ) );
+		}
+		return '/' . ltrim( (string) $path, '/' );
+	}
+
+	/**
+	 * Reconstruct the absolute URL of the original incoming request safely on both root and subdirectory WordPress installs.
+	 */
+	public static function absoluteOriginalUrl(): string {
+		$home   = rtrim( (string) get_option( 'home' ), '/' );
+		$scheme = (string) parse_url( $home, PHP_URL_SCHEME );
+		$host   = (string) parse_url( $home, PHP_URL_HOST );
+		$port   = parse_url( $home, PHP_URL_PORT );
+		$uri    = self::originalUri();
+		if ( '' === $uri || '/' !== $uri[0] ) {
+			$uri = '/' . ltrim( $uri, '/' );
+		}
+		if ( '' !== $host ) {
+			$origin = ( '' !== $scheme ? $scheme : 'https' ) . '://' . $host . ( null !== $port ? ':' . (int) $port : '' );
+			return $origin . $uri;
+		}
+		return home_url( $uri );
+	}
+
+	/**
+	 * Keep `/<lang>/` prefix intact during WordPress canonical redirects (e.g. missing trailing slash)
+	 * while preventing infinite 301 redirect loops on query strings like `?utm_source=google` / `?fbclid=...`.
 	 *
 	 * @param string|false $redirect_url  Computed canonical redirect.
 	 * @param string       $requested_url Original requested URL.
@@ -210,8 +251,19 @@ final class Router {
 			return $redirect_url;
 		}
 		$localized = self::urlForLang( $redirect_url, self::$currentLang );
-		$origFull  = home_url( self::$originalRequestUri );
-		if ( rtrim( $localized, '/' ) === rtrim( $origFull, '/' ) && substr( self::$originalRequestUri, -1 ) === '/' ) {
+		$origFull  = self::absoluteOriginalUrl();
+		if ( $localized === $origFull ) {
+			return false;
+		}
+		$locParts  = parse_url( $localized );
+		$origParts = parse_url( $origFull );
+		$locHost   = strtolower( (string) ( $locParts['host'] ?? '' ) );
+		$origHost  = strtolower( (string) ( $origParts['host'] ?? '' ) );
+		$locPath   = (string) ( $locParts['path'] ?? '/' );
+		$origPath  = (string) ( $origParts['path'] ?? '/' );
+		$locQuery  = (string) ( $locParts['query'] ?? '' );
+		$origQuery = (string) ( $origParts['query'] ?? '' );
+		if ( $locHost === $origHost && $locPath === $origPath && $locQuery === $origQuery ) {
 			return false;
 		}
 		return $localized;
@@ -262,11 +314,18 @@ final class Router {
 		$srcLang  = self::sourceLang();
 		$home     = rtrim( (string) get_option( 'home' ), '/' );
 		$homeHost = strtolower( (string) parse_url( $home, PHP_URL_HOST ) );
-		$homePath = rtrim( (string) parse_url( $home, PHP_URL_PATH ), '/' );
+		$homePath = self::homePath();
+		$scheme   = (string) parse_url( $home, PHP_URL_SCHEME );
+		$port     = parse_url( $home, PHP_URL_PORT );
+		$origin   = ( '' !== $homeHost )
+			? ( ( '' !== $scheme ? $scheme : 'https' ) . '://' . $homeHost . ( null !== $port ? ':' . (int) $port : '' ) )
+			: $home;
 
-		// Handle relative paths.
+		// Handle relative paths safely on both root and subdirectory WordPress installs.
 		if ( 0 === strpos( $url, '/' ) && 0 !== strpos( $url, '//' ) ) {
-			$full = $home . $url;
+			$urlPathOnly = (string) parse_url( $url, PHP_URL_PATH );
+			$alreadySub  = ( '' !== $homePath && ( $urlPathOnly === $homePath || 0 === strpos( $urlPathOnly, $homePath . '/' ) ) );
+			$full        = $alreadySub ? ( $origin . $url ) : ( $home . $url );
 		} else {
 			$full = $url;
 		}
@@ -276,18 +335,13 @@ final class Router {
 			return $url;
 		}
 
-		$path = (string) parse_url( $full, PHP_URL_PATH );
+		$path = self::stripHomePath( (string) parse_url( $full, PHP_URL_PATH ) );
 		$qry  = (string) parse_url( $full, PHP_URL_QUERY );
 		$frag = (string) parse_url( $full, PHP_URL_FRAGMENT );
 
-		if ( '' !== $homePath && 0 === strpos( $path, $homePath ) ) {
-			$path = substr( $path, strlen( $homePath ) );
-		}
-		$path = '/' . ltrim( $path, '/' );
-
-		// Strip any existing active or known language prefix first.
-		$allCodes = array_keys( Languages::catalog() );
-		if ( preg_match( '#^/([a-z]{2})(/.*|$)#i', $path, $m ) && in_array( strtolower( $m[1] ), $allCodes, true ) ) {
+		// Strip ONLY active configured target language prefixes (never strip inactive catalog codes like `/it/`, `/id/`, `/de/`).
+		$activeTargets = Options::targetLangs();
+		if ( preg_match( '#^/([a-z]{2})(/.*|$)#i', $path, $m ) && in_array( strtolower( $m[1] ), $activeTargets, true ) ) {
 			$path = '' !== $m[2] ? $m[2] : '/';
 		}
 
@@ -312,12 +366,26 @@ final class Router {
 	}
 
 	/**
-	 * Return clean source-language canonical URL for the current frontend request.
+	 * Return clean source-language canonical URL for the current frontend request
+	 * (preserves non-diagnostic query params such as `?p=123` or `?s=sofa`, strips internal `noevot`/`noec`/`nocache`).
 	 */
 	public static function currentSourceUrl(): string {
-		$uri = self::originalUri();
-		// Remove internal diagnostic query flags.
-		$cleanPath = (string) parse_url( $uri, PHP_URL_PATH );
-		return self::urlForLang( $cleanPath, self::sourceLang() );
+		$abs   = self::absoluteOriginalUrl();
+		$parts = parse_url( $abs );
+		$path  = (string) ( $parts['path'] ?? '/' );
+		$qry   = (string) ( $parts['query'] ?? '' );
+
+		$cleanQuery = '';
+		if ( '' !== $qry ) {
+			$qArr = array();
+			parse_str( $qry, $qArr );
+			unset( $qArr['noevot'], $qArr['noec'], $qArr['nocache'] );
+			if ( ! empty( $qArr ) ) {
+				$cleanQuery = http_build_query( $qArr );
+			}
+		}
+
+		$target = $path . ( '' !== $cleanQuery ? '?' . $cleanQuery : '' );
+		return self::urlForLang( $target, self::sourceLang() );
 	}
 }

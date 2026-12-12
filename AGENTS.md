@@ -23,8 +23,8 @@ Authenticate every request with header `X-EvolutionTranslate-Key: <48-char key f
    `POST /wp-json/evolutiontranslate/v1/settings` with `{"brand_context": "...", "protected_terms": "BrandName\nModelPrefix"}`
 3. **Optional Clean Import from Legacy TranslatePress**:
    `POST /wp-json/evolutiontranslate/v1/import-trp` with `{"mode": "human_only"}` (imports `status=2` human strings only; rejects `status=1` machine slop).
-4. **Pull Whole-Page Semantic Bundles (All Languages in One Pass)**:
-   `GET /wp-json/evolutiontranslate/v1/batches?lang=all&only_dirty=1&limit=5` (returns cross-language `dirty_hashes_union` and per-language `missing_by_lang` so no language drops tail segments).
+4. **Pull Whole-Page Semantic Bundles (All Languages in One Pass, Strictly Read-Only & Paginated)**:
+   `GET /wp-json/evolutiontranslate/v1/batches?lang=all&only_dirty=1&limit=5` (strictly read-only `recheck=0` by default; supports `page`, `offset`, `post_ids`, `post_type`, `queue_first` pagination returning `total_posts`/`has_more`/`next_offset`, cross-language `dirty_hashes_union`, `missing_by_lang`, explicit `fetch_ok`/`fetch_source`/`failed_posts`, and `reason` when empty; supports `POST /batches` with `raw_html`/`source_html` and explicit `POST /recheck` with optional `force: true` for slow Elementor/CDN sites).
 5. **Translate via Dual-Track Rules**:
    - **Track A (`ctx` = `title` | `meta_desc` | `jsonld`)**: Perform native buyer keyword **Transcreation** (`title <= 65` chars, `meta_desc <= 158` chars).
    - **Track B (`ctx` = `block` | `body` | `alt` | `attr` | `js_ui`)**: Translate with full page awareness. Preserve `<b1>...</b1>`, `<a1>...</a1>`, `<em1>...</em1>`, `<span1>...</span1>` pairs intact while reordering phrases naturally for target grammar, and keep `{count}`-style JS placeholders inside `js_ui` strings intact. Keep all SKUs, certifications, and phone numbers verbatim.

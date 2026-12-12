@@ -48,17 +48,51 @@ final class Rest {
 	}
 
 	/**
-	 * Resolve client IP conservatively (uses Cloudflare `CF-Connecting-IP` only when `CF-Ray` is present alongside a valid IP; otherwise `REMOTE_ADDR`).
+	 * Resolve client IP strictly: uses `REMOTE_ADDR` by default; trusts `CF-Connecting-IP` ONLY when
+	 * explicitly enabled via `trust_cloudflare_ip` option (or `evot_trust_cloudflare_proxy` filter) alongside `CF-Ray`.
 	 */
 	public static function clientIp(): string {
-		$remote = isset( $_SERVER['REMOTE_ADDR'] ) ? trim( (string) $_SERVER['REMOTE_ADDR'] ) : '';
-		if ( ! empty( $_SERVER['HTTP_CF_RAY'] ) && ! empty( $_SERVER['HTTP_CF_CONNECTING_IP'] ) ) {
+		$remote  = isset( $_SERVER['REMOTE_ADDR'] ) ? trim( (string) $_SERVER['REMOTE_ADDR'] ) : '';
+		$trustCf = (bool) Options::get( 'trust_cloudflare_ip', 0 );
+		if ( function_exists( 'apply_filters' ) ) {
+			$trustCf = (bool) apply_filters( 'evot_trust_cloudflare_proxy', $trustCf, $remote );
+		}
+		if ( $trustCf && ! empty( $_SERVER['HTTP_CF_RAY'] ) && ! empty( $_SERVER['HTTP_CF_CONNECTING_IP'] ) ) {
 			$cfIp = trim( (string) $_SERVER['HTTP_CF_CONNECTING_IP'] );
 			if ( false !== filter_var( $cfIp, FILTER_VALIDATE_IP ) ) {
 				return $cfIp;
 			}
 		}
 		return false !== filter_var( $remote, FILTER_VALIDATE_IP ) ? $remote : '0.0.0.0';
+	}
+
+	/**
+	 * Strictly parse boolean REST query/JSON parameters (`"false"`, `"0"`, `"no"`, `"off"` -> `false`).
+	 *
+	 * @param mixed $val     Raw query or JSON value.
+	 * @param bool  $default Fallback when null/empty/unrecognized.
+	 */
+	private static function parseBoolArg( $val, bool $default = false ): bool {
+		if ( null === $val ) {
+			return $default;
+		}
+		if ( is_bool( $val ) ) {
+			return $val;
+		}
+		if ( is_int( $val ) || is_float( $val ) ) {
+			return 0 != $val;
+		}
+		$s = strtolower( trim( (string) $val ) );
+		if ( '' === $s ) {
+			return $default;
+		}
+		if ( in_array( $s, array( '0', 'false', 'no', 'off', 'n' ), true ) ) {
+			return false;
+		}
+		if ( in_array( $s, array( '1', 'true', 'yes', 'on', 'y' ), true ) ) {
+			return true;
+		}
+		return $default;
 	}
 
 	/**
@@ -148,7 +182,7 @@ final class Rest {
 	}
 
 	/**
-	 * Register all 24 REST endpoints.
+	 * Register all 25 REST endpoints.
 	 */
 	public static function registerRoutes(): void {
 		$auth = array( __CLASS__, 'checkAuth' );
@@ -204,9 +238,19 @@ final class Rest {
 			self::NS,
 			'/batches',
 			array(
-				'methods'             => 'GET',
+				'methods'             => array( 'GET', 'POST' ),
 				'permission_callback' => $auth,
 				'callback'            => array( __CLASS__, 'getBatches' ),
+			)
+		);
+
+		register_rest_route(
+			self::NS,
+			'/recheck',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => $auth,
+				'callback'            => array( __CLASS__, 'postRecheck' ),
 			)
 		);
 
@@ -543,48 +587,174 @@ final class Rest {
 	}
 
 	/**
-	 * 6) GET `/batches`: Pull structured page semantic bundles for Antigravity bulk translation.
+	 * 6) GET / POST `/batches`: Pull structured page semantic bundles for bulk translation.
+	 *
+	 * v1.4.4 read-only & anti-deadlock guarantees:
+	 *  - `recheck` defaults to `0` (strictly read-only; NEVER overwrites `coverage.php` unless `recheck=1` is passed).
+	 *  - Supports caller-supplied `raw_html` / `source_html` (via POST JSON or param) when `post_id > 0` to bypass slow loopback fetches.
+	 *  - Single-post queries (`post_id > 0`) default `only_dirty` to `0` when omitted so stuck/failed pages are always inspectable.
+	 *  - Always exposes `failed_posts` and explicit `reason` (`fetch_failed` | `no_dirty`) when `bundles` is empty.
+	 *  - Clarifies `limit` semantics (`bundle_limit`: max page bundles returned, 1..20, NOT segment count).
 	 */
 	public static function getBatches( \WP_REST_Request $request ): \WP_REST_Response {
-		$langReq   = sanitize_key( (string) $request->get_param( 'lang' ) );
-		$postIdReq = (int) $request->get_param( 'post_id' );
-		$limit     = max( 1, min( 20, (int) ( $request->get_param( 'limit' ) ?: 5 ) ) );
-		$onlyDirty = '0' !== (string) $request->get_param( 'only_dirty' );
-		$isAllLang = ( '' === $langReq || 'all' === $langReq );
+		$json      = (array) $request->get_json_params();
+		$getArg    = static function ( string $key, $default = null ) use ( $request, $json ) {
+			if ( array_key_exists( $key, $json ) ) {
+				return $json[ $key ];
+			}
+			$p = $request->get_param( $key );
+			return null !== $p ? $p : $default;
+		};
+
+		$langReq    = sanitize_key( (string) $getArg( 'lang', '' ) );
+		$postIdReq  = (int) $getArg( 'post_id', 0 );
+		$rawPostIds = $getArg( 'post_ids', null );
+		$limit      = max( 1, min( 20, (int) ( $getArg( 'limit', 5 ) ?: 5 ) ) );
+		$rawOnlyD   = $getArg( 'only_dirty', null );
+		// Single-post or explicit post_ids queries default to `only_dirty = false` when omitted so stuck/failed pages stay inspectable.
+		$explicitIds = array();
+		if ( null !== $rawPostIds && '' !== $rawPostIds ) {
+			$idParts = is_array( $rawPostIds )
+				? $rawPostIds
+				: preg_split( '/[\s,]+/', (string) $rawPostIds, -1, PREG_SPLIT_NO_EMPTY );
+			foreach ( (array) $idParts as $candId ) {
+				$cid = (int) $candId;
+				if ( $cid > 0 && ! in_array( $cid, $explicitIds, true ) ) {
+					$explicitIds[] = $cid;
+					if ( count( $explicitIds ) >= 50 ) {
+						break;
+					}
+				}
+			}
+		}
+		$hasExplicit = ( $postIdReq > 0 || ! empty( $explicitIds ) );
+		$onlyDirty   = ( null === $rawOnlyD )
+			? ( ! $hasExplicit )
+			: self::parseBoolArg( $rawOnlyD, ! $hasExplicit );
+		$recheck     = self::parseBoolArg( $getArg( 'recheck', 0 ), false );
+		$includeJs   = self::parseBoolArg( $getArg( 'include_js', 0 ), false );
+		$queueFirst  = self::parseBoolArg( $getArg( 'queue_first', 0 ), false );
+		$pageNum     = max( 1, (int) ( $getArg( 'page', 1 ) ?: 1 ) );
+		$rawOffset   = $getArg( 'offset', null );
+		$rawHtmlIn   = (string) ( $getArg( 'raw_html', '' ) ?: $getArg( 'source_html', '' ) );
+		$isAllLang   = ( '' === $langReq || 'all' === $langReq );
 
 		$targets = ( ! $isAllLang && in_array( $langReq, Options::targetLangs(), true ) )
 			? array( $langReq )
 			: Options::targetLangs();
 
+		$totalPosts = 0;
+		$offset     = 0;
 		if ( $postIdReq > 0 ) {
-			$postIds = array( $postIdReq );
+			$postIds    = array( $postIdReq );
+			$totalPosts = 1;
+		} elseif ( ! empty( $explicitIds ) ) {
+			$totalPosts = count( $explicitIds );
+			$offset     = ( null !== $rawOffset && '' !== (string) $rawOffset )
+				? max( 0, (int) $rawOffset )
+				: ( ( $pageNum - 1 ) * $limit );
+			$postIds    = array_slice( $explicitIds, $offset );
 		} else {
-			$pubTypes = get_post_types( array( 'public' => true ), 'names' );
+			$pubTypes = function_exists( 'get_post_types' ) ? get_post_types( array( 'public' => true ), 'names' ) : array( 'page' => 'page', 'post' => 'post' );
 			unset( $pubTypes['attachment'] );
-			$postIds = get_posts(
-				array(
-					'post_type'      => array_values( $pubTypes ),
-					'post_status'    => 'publish',
-					'posts_per_page' => 60,
-					'fields'         => 'ids',
-					'orderby'        => 'ID',
-					'order'          => 'ASC',
+
+			$rawPt      = $getArg( 'post_type', '' );
+			$queryTypes = array_values( $pubTypes );
+			if ( ! empty( $rawPt ) ) {
+				$ptParts = is_array( $rawPt )
+					? $rawPt
+					: preg_split( '/[\s,]+/', (string) $rawPt, -1, PREG_SPLIT_NO_EMPTY );
+				$picked  = array();
+				foreach ( (array) $ptParts as $pt ) {
+					$k = sanitize_key( (string) $pt );
+					if ( '' !== $k && isset( $pubTypes[ $k ] ) && ! in_array( $k, $picked, true ) ) {
+						$picked[] = $k;
+					}
+				}
+				if ( ! empty( $picked ) ) {
+					$queryTypes = $picked;
+				}
+			}
+
+			$allPostIds = function_exists( 'get_posts' )
+				? array_map(
+					'intval',
+					(array) get_posts(
+						array(
+							'post_type'      => $queryTypes,
+							'post_status'    => 'publish',
+							'posts_per_page' => -1,
+							'fields'         => 'ids',
+							'no_found_rows'  => true,
+							'orderby'        => 'ID',
+							'order'          => 'ASC',
+						)
+					)
 				)
-			);
+				: array();
+
+			if ( $queueFirst && ! empty( $allPostIds ) ) {
+				$pendingSum = QueueWorker::getPendingSummary( 500 );
+				$prioSet    = array();
+				foreach ( (array) ( $pendingSum['items'] ?? array() ) as $pi ) {
+					$ppid = (int) ( $pi['post_id'] ?? 0 );
+					if ( $ppid > 0 ) {
+						$prioSet[ $ppid ] = true;
+					}
+				}
+				if ( ! empty( $prioSet ) ) {
+					$inQ    = array();
+					$notInQ = array();
+					foreach ( $allPostIds as $apid ) {
+						if ( isset( $prioSet[ $apid ] ) ) {
+							$inQ[] = $apid;
+						} else {
+							$notInQ[] = $apid;
+						}
+					}
+					$allPostIds = array_merge( $inQ, $notInQ );
+				}
+			}
+
+			$totalPosts = count( $allPostIds );
+			$scanWindow = max( 60, $limit * 4 );
+			$offset     = ( null !== $rawOffset && '' !== (string) $rawOffset )
+				? max( 0, (int) $rawOffset )
+				: ( ( $pageNum - 1 ) * $limit );
+			$postIds    = array_slice( $allPostIds, $offset, $scanWindow );
 		}
 
 		$bundles      = array();
+		$failedPosts  = array();
 		$clearedQueue = false;
+		$scannedPosts = 0;
 		foreach ( $postIds as $pid ) {
-			$pid = (int) $pid;
-			$b   = DomExtractor::extractBundle( $pid, '', $targets );
-			foreach ( $b['lang_status'] as $lc => $st ) {
-				if ( (int) ( $st['total'] ?? 0 ) > 0 && 0 === (int) ( $st['dirty_count'] ?? 0 ) ) {
-					if ( QueueWorker::markPostLangDone( $pid, (string) $lc ) > 0 ) {
-						$clearedQueue = true;
+			++$scannedPosts;
+			$pid     = (int) $pid;
+			$useHtml = ( $postIdReq > 0 && $pid === $postIdReq ) ? $rawHtmlIn : '';
+			$b       = DomExtractor::extractBundle( $pid, '', $targets, $useHtml, $recheck );
+			$fetchOk = ! empty( $b['fetch_ok'] );
+
+			if ( ! $fetchOk ) {
+				$failedPosts[] = array(
+					'post_id'         => $pid,
+					'fetch_source'    => (string) ( $b['fetch_source'] ?? 'failed' ),
+					'fetch_http_code' => (int) ( $b['fetch_http_code'] ?? 0 ),
+					'fetch_error'     => (string) ( $b['fetch_error'] ?? '' ),
+				);
+			}
+
+			// Only self-heal queue rows when fetch genuinely succeeded (never drain queue on `local_fallback`, `suspicious_drop`, or failed fetch!).
+			if ( $fetchOk ) {
+				foreach ( $b['lang_status'] as $lc => $st ) {
+					if ( (int) ( $st['total'] ?? 0 ) > 0 && 0 === (int) ( $st['dirty_count'] ?? 0 ) ) {
+						if ( QueueWorker::markPostLangDone( $pid, (string) $lc ) > 0 ) {
+							$clearedQueue = true;
+						}
 					}
 				}
 			}
+
 			if ( $onlyDirty ) {
 				$hasDirty = false;
 				foreach ( $b['lang_status'] as $st ) {
@@ -607,9 +777,9 @@ final class Rest {
 			Notifier::onQueueDrained();
 		}
 
-		// v1.4.0: If registered JS UI strings exist and weren't already covered via homepage bundle, append a virtual `post_id = 0` js_ui bundle.
+		// v1.4.0: If registered JS UI strings exist and weren't already covered via homepage bundle, append a virtual `post_id = 0` js_ui bundle (respecting bundle_limit unless include_js=1).
 		$jsStrings = class_exists( __NAMESPACE__ . '\\FormBridge' ) ? FormBridge::allRegisteredStrings() : array();
-		if ( ! empty( $jsStrings ) && ( $postIdReq <= 0 || '1' === (string) $request->get_param( 'include_js' ) ) ) {
+		if ( ! empty( $jsStrings ) && ( ( ! $hasExplicit && count( $bundles ) < $limit ) || $includeJs ) ) {
 			$alreadyHasJs = false;
 			foreach ( $bundles as $eb ) {
 				foreach ( (array) ( $eb['segments'] ?? array() ) as $eseg ) {
@@ -652,13 +822,20 @@ final class Rest {
 							$hasDirtyJs = true;
 						}
 						$tot            = count( $jsSegs );
+						$jsPct          = $tot > 0 ? round( ( $done / $tot ) * 100, 1 ) : 100.0;
 						$jsStatus[ $lc ] = array(
-							'total'        => $tot,
-							'translated'   => $done,
-							'dirty_count'  => count( $dirty ),
-							'coverage_pct' => $tot > 0 ? round( ( $done / $tot ) * 100, 1 ) : 100.0,
-							'indexable'    => true,
-							'dirty_hashes' => $dirty,
+							'total'               => $tot,
+							'total_segments'      => $tot,
+							'translated'          => $done,
+							'translated_segments' => $done,
+							'dirty_count'         => count( $dirty ),
+							'coverage_pct'        => $jsPct,
+							'stored_coverage_pct' => $jsPct,
+							'indexable'           => true,
+							'fetch_ok'            => true,
+							'fetch_source'        => 'js_registry',
+							'stale'               => false,
+							'dirty_hashes'        => $dirty,
 						);
 					}
 					if ( ! $onlyDirty || $hasDirtyJs ) {
@@ -678,6 +855,12 @@ final class Rest {
 							'indexation_gate_pct' => (int) Options::get( 'indexation_gate_pct', 95 ),
 							'brand_context'       => (string) Options::get( 'brand_context', '' ),
 							'protected'           => Glossary::protectedTerms(),
+							'fetch_ok'            => true,
+							'fetch_source'        => 'js_registry',
+							'fetch_http_code'     => 0,
+							'fetch_error'         => '',
+							'suspicious_drop'     => false,
+							'coverage_written'    => false,
 							'segment_count'       => count( $jsSegs ),
 							'segments'            => $jsSegs,
 							'media_assets'        => array(),
@@ -695,16 +878,113 @@ final class Rest {
 			$rules[ $lc ] = Glossary::buildPromptRules( $lc );
 		}
 
+		$nextOffset = $offset + $scannedPosts;
+		$hasMore    = ( 0 === $postIdReq && $nextOffset < $totalPosts );
+
+		$emptyReason = '';
+		if ( empty( $bundles ) ) {
+			$emptyReason = ! empty( $failedPosts )
+				? 'fetch_failed'
+				: ( $hasMore ? 'window_clean_has_more' : 'no_dirty' );
+		}
+
 		return new \WP_REST_Response(
 			array(
-				'ok'           => true,
-				'lang_mode'    => $isAllLang ? 'all' : ( $targets[0] ?? 'all' ),
-				'target_langs' => $targets,
-				'prompt_rules' => $rules,
-				'count'        => count( $bundles ),
-				'bundles'      => $bundles,
+				'ok'            => true,
+				'lang_mode'     => $isAllLang ? 'all' : ( $targets[0] ?? 'all' ),
+				'recheck'       => $recheck,
+				'only_dirty'    => $onlyDirty,
+				'bundle_limit'  => $limit,
+				'limit_note'    => 'limit caps the number of page bundles (1..20), not segment count.',
+				'page'          => $pageNum,
+				'offset'        => $offset,
+				'scanned_posts' => $scannedPosts,
+				'total_posts'   => $totalPosts,
+				'has_more'      => $hasMore,
+				'next_offset'   => $hasMore ? $nextOffset : null,
+				'target_langs'  => $targets,
+				'prompt_rules'  => $rules,
+				'count'         => count( $bundles ),
+				'reason'        => $emptyReason,
+				'failed_posts'  => $failedPosts,
+				'bundles'       => $bundles,
 			),
 			200
+		);
+	}
+
+	/**
+	 * 6b) POST `/recheck`: Explicitly recalculate & persist coverage.php for a post (optionally with caller-supplied `raw_html`/`source_html` or `force: true`) (v1.4.4).
+	 */
+	public static function postRecheck( \WP_REST_Request $request ): \WP_REST_Response {
+		$data    = (array) $request->get_json_params();
+		$postId  = isset( $data['post_id'] ) ? (int) $data['post_id'] : (int) $request->get_param( 'post_id' );
+		$langReq = sanitize_key( (string) ( $data['lang'] ?? $request->get_param( 'lang' ) ?? 'all' ) );
+		$force   = self::parseBoolArg( $data['force'] ?? $request->get_param( 'force' ), false );
+		$rawHtml = '';
+		if ( isset( $data['raw_html'] ) && is_string( $data['raw_html'] ) ) {
+			$rawHtml = $data['raw_html'];
+		} elseif ( isset( $data['source_html'] ) && is_string( $data['source_html'] ) ) {
+			$rawHtml = $data['source_html'];
+		}
+
+		if ( $postId < 0 ) {
+			return new \WP_REST_Response( array( 'ok' => false, 'error' => 'Invalid post_id.' ), 400 );
+		}
+
+		$isAllLang = ( '' === $langReq || 'all' === $langReq );
+		$targets   = ( ! $isAllLang && in_array( $langReq, Options::targetLangs(), true ) )
+			? array( $langReq )
+			: Options::targetLangs();
+
+		if ( empty( $targets ) ) {
+			return new \WP_REST_Response( array( 'ok' => false, 'error' => 'No active target languages configured.' ), 400 );
+		}
+
+		$bundle     = DomExtractor::extractBundle( $postId, '', $targets, $rawHtml, true, array( 'force' => $force ) );
+		$resolvedId = (int) ( $bundle['post_id'] ?? $postId );
+
+		$cleared = false;
+		if ( ! empty( $bundle['fetch_ok'] ) ) {
+			if ( $resolvedId > 0 ) {
+				foreach ( $bundle['lang_status'] as $lc => $st ) {
+					if ( (int) ( $st['total'] ?? 0 ) > 0 && 0 === (int) ( $st['dirty_count'] ?? 0 ) ) {
+						if ( QueueWorker::markPostLangDone( $resolvedId, (string) $lc ) > 0 ) {
+							$cleared = true;
+						}
+					}
+				}
+				CacheBridge::purgePost( $resolvedId, $targets );
+			} else {
+				CacheBridge::purgeAll();
+			}
+			if ( ( $cleared || 0 === $resolvedId ) && QueueWorker::countPendingPosts( true ) === 0 ) {
+				if ( class_exists( __NAMESPACE__ . '\\Notifier' ) ) {
+					Notifier::onQueueDrained();
+				}
+				if ( class_exists( __NAMESPACE__ . '\\UpgradeAuditor' ) ) {
+					UpgradeAuditor::markAutoRepairedIfClean();
+				}
+			}
+		}
+
+		return new \WP_REST_Response(
+			array(
+				'ok'                 => ! empty( $bundle['fetch_ok'] ),
+				'post_id'            => $resolvedId,
+				'source_url'         => $bundle['source_url'],
+				'fetch_ok'           => (bool) $bundle['fetch_ok'],
+				'fetch_source'       => (string) $bundle['fetch_source'],
+				'fetch_http_code'    => (int) $bundle['fetch_http_code'],
+				'fetch_error'        => (string) $bundle['fetch_error'],
+				'suspicious_drop'    => (bool) $bundle['suspicious_drop'],
+				'coverage_written'   => (bool) $bundle['coverage_written'],
+				'segment_count'      => (int) $bundle['segment_count'],
+				'lang_status'        => $bundle['lang_status'],
+				'dirty_hashes_union' => $bundle['dirty_hashes_union'],
+				'missing_by_lang'    => $bundle['missing_by_lang'],
+			),
+			! empty( $bundle['fetch_ok'] ) ? 200 : 502
 		);
 	}
 
@@ -719,11 +999,13 @@ final class Rest {
 			$lang = $langs ? $langs[0] : 'es';
 		}
 
-		$bundle  = DomExtractor::extractBundle( $postId, '', array( $lang ) );
-		$map     = BundleStore::loadRenderMap( $lang, $postId );
-		$hashes  = array_column( $bundle['segments'], 'seg_hash' );
-		$details = BundleStore::getSegmentsDetail( $lang, $hashes );
-		$mOver   = BundleStore::loadMediaMap( $lang, $postId );
+		// Inspector is a read-only studio view: never overwrite persisted coverage.php on inspect.
+		$bundle     = DomExtractor::extractBundle( $postId, '', array( $lang ), '', false );
+		$resolvedId = (int) ( $bundle['post_id'] ?? $postId );
+		$map        = BundleStore::loadRenderMap( $lang, $resolvedId );
+		$hashes     = array_column( $bundle['segments'], 'seg_hash' );
+		$details    = BundleStore::getSegmentsDetail( $lang, $hashes );
+		$mOver      = BundleStore::loadMediaMap( $lang, $resolvedId );
 
 		$rows        = array();
 		$skuHits     = array();
@@ -774,6 +1056,9 @@ final class Rest {
 				'source_url'   => $bundle['source_url'],
 				'target_url'   => Router::urlForLang( $bundle['source_url'], $lang ),
 				'lang'         => $lang,
+				'fetch_ok'     => (bool) ( $bundle['fetch_ok'] ?? false ),
+				'fetch_source' => (string) ( $bundle['fetch_source'] ?? '' ),
+				'fetch_error'  => (string) ( $bundle['fetch_error'] ?? '' ),
 				'lang_status'  => $bundle['lang_status'][ $lang ] ?? array(),
 				'gate_pct'     => $bundle['indexation_gate_pct'],
 				'glossary_hit' => array_keys( $skuHits ),
@@ -792,61 +1077,189 @@ final class Rest {
 	 *  - Multi-page/multi-lang batch: `{batches: [{lang: "es", post_id: 12, segments: [...]}]}`
 	 */
 	public static function postPush( \WP_REST_Request $request ): \WP_REST_Response {
-		$data    = (array) $request->get_json_params();
-		$batches = isset( $data['batches'] ) && is_array( $data['batches'] ) ? $data['batches'] : array( $data );
+		$data       = (array) $request->get_json_params();
+		$batches    = isset( $data['batches'] ) && is_array( $data['batches'] ) ? $data['batches'] : array( $data );
+		$topRawHtml = '';
+		if ( isset( $data['raw_html'] ) && is_string( $data['raw_html'] ) ) {
+			$topRawHtml = $data['raw_html'];
+		} elseif ( isset( $data['source_html'] ) && is_string( $data['source_html'] ) ) {
+			$topRawHtml = $data['source_html'];
+		}
 
-		$totalSaved     = 0;
+		$sourceLang  = Router::sourceLang();
+		$frontId     = (int) get_option( 'page_on_front', 0 );
+		$validItems  = array();
+		$skippedErrs = array();
+
+		foreach ( $batches as $idx => $b ) {
+			if ( ! is_array( $b ) ) {
+				$skippedErrs[] = 'Batch #' . $idx . ': payload must be an object.';
+				continue;
+			}
+			$lang   = sanitize_key( (string) ( $b['lang'] ?? '' ) );
+			$postId = isset( $b['post_id'] ) ? (int) $b['post_id'] : 0;
+			$status = isset( $b['status'] ) ? max( 1, min( 2, (int) $b['status'] ) ) : 2;
+			$force  = ! isset( $b['force_overwrite'] ) || self::parseBoolArg( $b['force_overwrite'], true );
+			$items  = isset( $b['segments'] ) && is_array( $b['segments'] ) ? $b['segments'] : array();
+			$rawHtml = '';
+			if ( isset( $b['raw_html'] ) && is_string( $b['raw_html'] ) ) {
+				$rawHtml = $b['raw_html'];
+			} elseif ( isset( $b['source_html'] ) && is_string( $b['source_html'] ) ) {
+				$rawHtml = $b['source_html'];
+			} elseif ( '' !== $topRawHtml ) {
+				$rawHtml = $topRawHtml;
+			}
+
+			if ( '' === $lang || null === Languages::get( $lang ) ) {
+				$skippedErrs[] = sprintf( 'Batch #%d: unknown or missing target language "%s".', $idx, $lang );
+				continue;
+			}
+			if ( $lang === $sourceLang ) {
+				$skippedErrs[] = sprintf( 'Batch #%d: cannot push translations into source_lang "%s".', $idx, $lang );
+				continue;
+			}
+			if ( empty( $items ) ) {
+				$skippedErrs[] = sprintf( 'Batch #%d: empty segments array (lang=%s, post_id=%d).', $idx, $lang, $postId );
+				continue;
+			}
+
+			$resolvedId   = ( 0 === $postId && $frontId > 0 ) ? $frontId : max( 0, $postId );
+			$validItems[] = array(
+				'lang'        => $lang,
+				'post_id'     => $postId,
+				'resolved_id' => $resolvedId,
+				'status'      => $status,
+				'force'       => $force,
+				'segments'    => $items,
+				'raw_html'    => $rawHtml,
+			);
+		}
+
+		if ( empty( $validItems ) ) {
+			return new \WP_REST_Response(
+				array(
+					'ok'          => false,
+					'error'       => ! empty( $skippedErrs ) ? implode( '; ', $skippedErrs ) : 'No valid translation batches supplied.',
+					'skipped'     => $skippedErrs,
+					'total_saved' => 0,
+					'purged_urls' => array(),
+					'results'     => array(),
+				),
+				400
+			);
+		}
+
+		// O1: Phase 1 — Persist all DB segment rows without per-item snapshot recompiles.
+		$totalSaved   = 0;
+		$touchedLangs = array();
+		foreach ( $validItems as &$vb ) {
+			$res          = BundleStore::saveSegments( $vb['lang'], $vb['segments'], $vb['resolved_id'], $vb['status'], $vb['force'], false );
+			$vb['save']   = $res;
+			$totalSaved  += (int) $res['saved'];
+			if ( (int) $res['saved'] > 0 ) {
+				$touchedLangs[ $vb['lang'] ] = true;
+			}
+		}
+		unset( $vb );
+
+		// O1: Phase 2 — Compile authoritative `global.php` ONCE per affected language!
+		foreach ( array_keys( $touchedLangs ) as $lc ) {
+			BundleStore::compileSnapshot( (string) $lc, 0 );
+		}
+
+		// O2: Phase 3 — Recalculate coverage (caching fetched HTML per post_id across languages in this request), update queue & purge cache.
+		$htmlFetchCache = array();
 		$results        = array();
 		$allPurgedUrls  = array();
+		$purgedAllOnce  = false;
 
-		foreach ( $batches as $b ) {
-			if ( ! is_array( $b ) ) {
-				continue;
+		foreach ( $validItems as $vb ) {
+			$lang       = $vb['lang'];
+			$resolvedId = $vb['resolved_id'];
+			$rawHtml    = $vb['raw_html'];
+			$res        = $vb['save'];
+
+			$recheck     = array();
+			$covInfo     = array();
+			$recheckOk   = false;
+			$recheckSrc  = '';
+			$extractOpts = array();
+
+			if ( '' !== $rawHtml ) {
+				$recheck = DomExtractor::extractBundle( $resolvedId, '', array( $lang ), $rawHtml, true );
+			} else {
+				$isOnlyJs = true;
+				foreach ( $vb['segments'] as $segItem ) {
+					if ( 'js_ui' !== sanitize_key( (string) ( $segItem['ctx'] ?? 'body' ) ) ) {
+						$isOnlyJs = false;
+						break;
+					}
+				}
+				if ( $resolvedId > 0 || ! $isOnlyJs ) {
+					if ( ! array_key_exists( $resolvedId, $htmlFetchCache ) ) {
+						$srcUrl                        = $resolvedId > 0 ? (string) get_permalink( $resolvedId ) : home_url( '/' );
+						$htmlFetchCache[ $resolvedId ] = DomExtractor::fetchSourceHtmlDetailed( Router::urlForLang( $srcUrl, $sourceLang ), $resolvedId );
+					}
+					$cachedFetch = $htmlFetchCache[ $resolvedId ];
+					$extractOpts = array(
+						'fetch_source'    => (string) ( $cachedFetch['source'] ?? 'failed' ),
+						'fetch_http_code' => (int) ( $cachedFetch['http_code'] ?? 0 ),
+						'fetch_ok'        => ! empty( $cachedFetch['ok'] ),
+						'fetch_error'     => (string) ( $cachedFetch['error'] ?? '' ),
+					);
+					$recheck = DomExtractor::extractBundle( $resolvedId, '', array( $lang ), (string) ( $cachedFetch['html'] ?? '' ), true, $extractOpts );
+				} else {
+					$recheckOk  = true;
+					$recheckSrc = 'js_registry';
+				}
 			}
-			$lang    = sanitize_key( (string) ( $b['lang'] ?? '' ) );
-			$postId  = isset( $b['post_id'] ) ? (int) $b['post_id'] : 0;
-			$status  = isset( $b['status'] ) ? max( 1, min( 2, (int) $b['status'] ) ) : 2;
-			$force   = ! isset( $b['force_overwrite'] ) || ! empty( $b['force_overwrite'] );
-			$items   = isset( $b['segments'] ) && is_array( $b['segments'] ) ? $b['segments'] : array();
-			$rawHtml = isset( $b['raw_html'] ) && is_string( $b['raw_html'] ) ? $b['raw_html'] : '';
 
-			if ( '' === $lang || null === Languages::get( $lang ) || empty( $items ) ) {
-				continue;
+			if ( ! empty( $recheck ) ) {
+				$covInfo    = $recheck['lang_status'][ $lang ] ?? array();
+				$recheckOk  = ! empty( $recheck['fetch_ok'] );
+				$recheckSrc = (string) ( $recheck['fetch_source'] ?? '' );
+				$resolvedId = (int) ( $recheck['post_id'] ?? $resolvedId );
 			}
 
-			$res         = BundleStore::saveSegments( $lang, $items, $postId, $status, $force );
-			$totalSaved += $res['saved'];
-
-			// Re-verify post coverage so 95% Indexation Gate flips automatically!
-			$covInfo = array();
-			if ( $postId > 0 || '' !== $rawHtml ) {
-				$recheck = DomExtractor::extractBundle( $postId, '', array( $lang ), $rawHtml );
-				$covInfo = $recheck['lang_status'][ $lang ] ?? array();
+			$hasJsUi = false;
+			foreach ( $vb['segments'] as $segItem ) {
+				if ( 'js_ui' === sanitize_key( (string) ( $segItem['ctx'] ?? 'body' ) ) ) {
+					$hasJsUi = true;
+					break;
+				}
 			}
 
 			$purgedUrls = array();
-			if ( $postId > 0 ) {
-				$canMarkDone = empty( $covInfo )
-					|| ! empty( $covInfo['indexable'] )
-					|| ( (int) ( $covInfo['total'] ?? 0 ) > 0 && 0 === (int) ( $covInfo['dirty_count'] ?? 0 ) );
+			if ( $resolvedId > 0 ) {
+				// N2: Queue completion strictly requires fetch_ok && total > 0 && dirty_count === 0.
+				$canMarkDone = $recheckOk && (int) ( $covInfo['total'] ?? 0 ) > 0 && 0 === (int) ( $covInfo['dirty_count'] ?? 0 );
 				if ( $canMarkDone ) {
-					QueueWorker::markPostLangDone( $postId, $lang );
+					QueueWorker::markPostLangDone( $resolvedId, $lang );
 				}
-				$purgedUrls = CacheBridge::purgePost( $postId, array( $lang ) );
+				$purgedUrls = CacheBridge::purgePost( $resolvedId, array( $lang ) );
 				foreach ( $purgedUrls as $pu ) {
 					$allPurgedUrls[] = $pu;
 				}
-			} else {
+				if ( $hasJsUi && ! $purgedAllOnce ) {
+					CacheBridge::purgeAll();
+					$purgedAllOnce = true;
+				}
+			} elseif ( ! $purgedAllOnce ) {
 				CacheBridge::purgeAll();
+				$purgedAllOnce = true;
 			}
 
 			$results[] = array(
-				'lang'           => $lang,
-				'post_id'        => $postId,
-				'saved'          => $res['saved'],
-				'skipped_locked' => $res['skipped_locked'],
-				'coverage'       => $covInfo,
-				'purged_urls'    => $purgedUrls,
+				'lang'             => $lang,
+				'post_id'          => $resolvedId,
+				'saved'            => (int) $res['saved'],
+				'skipped_locked'   => (int) $res['skipped_locked'],
+				'fetch_ok'         => $recheckOk,
+				'fetch_source'     => $recheckSrc,
+				'fetch_error'      => (string) ( $recheck['fetch_error'] ?? '' ),
+				'coverage_written' => (bool) ( $recheck['coverage_written'] ?? false ),
+				'coverage'         => $covInfo,
+				'purged_urls'      => $purgedUrls,
 			);
 		}
 
@@ -860,15 +1273,16 @@ final class Rest {
 			}
 		}
 
-		return new \WP_REST_Response(
-			array(
-				'ok'          => true,
-				'total_saved' => $totalSaved,
-				'purged_urls' => array_values( array_unique( $allPurgedUrls ) ),
-				'results'     => $results,
-			),
-			200
+		$respBody = array(
+			'ok'          => true,
+			'total_saved' => $totalSaved,
+			'purged_urls' => array_values( array_unique( $allPurgedUrls ) ),
+			'results'     => $results,
 		);
+		if ( ! empty( $skippedErrs ) ) {
+			$respBody['skipped'] = $skippedErrs;
+		}
+		return new \WP_REST_Response( $respBody, 200 );
 	}
 
 	/**
@@ -1104,7 +1518,8 @@ final class Rest {
 			}
 			$segments = $data['segments'];
 		} elseif ( $postId > 0 ) {
-			$bundle = DomExtractor::extractBundle( $postId, '', array( '' !== $lang ? $lang : 'es' ) );
+			// Preview sandbox is read-only: never overwrite coverage.php.
+			$bundle = DomExtractor::extractBundle( $postId, '', array( '' !== $lang ? $lang : 'es' ), '', false );
 			$picked = array();
 			foreach ( (array) ( $bundle['segments'] ?? array() ) as $seg ) {
 				if ( in_array( $seg['ctx'], array( 'title', 'meta_desc', 'block', 'body' ), true ) ) {
@@ -1164,12 +1579,9 @@ final class Rest {
 	 */
 	public static function postCompileSnapshots( \WP_REST_Request $request ): \WP_REST_Response {
 		$data    = (array) $request->get_json_params();
-		$flushed = BundleStore::flushCompiledSnapshots( '', false );
-		$targets = Options::targetLangs();
-		foreach ( $targets as $lc ) {
-			BundleStore::compileSnapshot( $lc, 0 );
-			BundleStore::compileMediaSnapshot( $lc, 0 );
-		}
+		$rebuild = BundleStore::rebuildSnapshots( '' );
+		$flushed = (int) ( $rebuild['flushed'] ?? 0 );
+		$targets = (array) ( $rebuild['langs'] ?? Options::targetLangs() );
 
 		$scanned = 0;
 		if ( ! empty( $data['scan'] ) ) {
@@ -1185,16 +1597,16 @@ final class Rest {
 				DomExtractor::extractBundle( (int) $pid, '', $targets );
 				++$scanned;
 			}
+			CacheBridge::purgeAll();
 		}
-
-		CacheBridge::purgeAll();
 
 		return new \WP_REST_Response(
 			array(
-				'ok'      => true,
-				'flushed' => $flushed,
-				'scanned' => $scanned,
-				'langs'   => $targets,
+				'ok'         => true,
+				'flushed'    => $flushed,
+				'recompiled' => (int) ( $rebuild['recompiled'] ?? 0 ),
+				'scanned'    => $scanned,
+				'langs'      => $targets,
 			),
 			200
 		);

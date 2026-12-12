@@ -10,7 +10,7 @@
 [![WordPress](https://img.shields.io/badge/WordPress-5.8%2B-0f172a?style=flat-square)](https://wordpress.org/)
 [![PHP](https://img.shields.io/badge/PHP-7.4%2B-4f46e5?style=flat-square)](https://www.php.net/)
 [![Security](https://img.shields.io/badge/红队加固-5层REST防爆破%20%2B%20零XSS%20%2B%20SSRF锁-16a34a?style=flat-square)](./SECURITY.md)
-[![Tests](https://img.shields.io/badge/回归门禁-396%20项断言全通-09090b?style=flat-square)](#验证与开发)
+[![Tests](https://img.shields.io/badge/回归门禁-519%20项断言全通-09090b?style=flat-square)](#验证与开发)
 [![License](https://img.shields.io/badge/许可证-GPLv2%2B-64748b?style=flat-square)](./LICENSE)
 
 [核心优势对比](#为什么我们比市面上的多语言插件更好) ·
@@ -25,6 +25,20 @@
 ---
 
 **核心一句话**：把传统多语言插件的“碎词机翻 + 大表慢查询 + 拖垮 Google 收录”彻底重写——**前台 `0` 次 SQL 查询、整句级母语语序重排、未满 `95%` 自动防收录保护、静态页一次精翻永久锁死、日更博客全自动翻译，并通过开放 REST API 原生支持任意 AI 编程工具（Cursor / Claude Code / Codex / Windsurf / ZCode / Antigravity 等）一键零 API 费远程接管与每日定时增量巡检。**
+
+---
+
+## v1.4.4 更新说明（全链路深度排查修复、并发加固与吞吐优化）
+
+1. **抓取失败显式暴露，彻底消灭“伪 `0%` + `noindex` 死锁”与过早清队列**：
+   - `extractBundle()`、`GET/POST /batches` 与 `POST /push` 显式透出 `fetch_ok`（`total=0` 或 `suspicious_drop` 均严格为 `false`）、`fetch_source`、`fetch_http_code`、`fetch_error`、`stale`、`total_segments`/`translated_segments`；抓取失败返回 `coverage_pct: null`（且绝不靠 `js_ui` 伪造 `0%`）；
+   - `QueueWorker::processTick()` 遇到 `local_fallback`/抓取失败时零浪费 LLM Token；队列完成条件严格要求 `fetch_ok && total > 0 && dirty_count === 0`。
+2. **只读 `/batches` 全量分页 + `POST /recheck`（含 `force: true`）+ 双层身份校验与 Elementor 守护**：
+   - `/batches` 默认 `recheck=0` 纯只读，新增 `page`/`offset`/`post_ids`/`post_type`/`queue_first` 分页突破 60 篇上限（当前窗已全译但后页未扫返回 `window_clean_has_more`），修复 `only_dirty=false` 字符串布尔解析；新增 `POST /recheck`（支持 `force: true` 主动更新删减页基准）并支持 `raw_html`/`source_html` 确定性注入；
+   - `verifyFetchedIdentity()` 覆盖环回与公网双层抓取（拒收 404/Cloudflare 质询/登录页，忽略 `<head>` 脚本/注释内假 `<body>`，兼容 Rank Math 自定义 canonical，环回 3s 快速建连超时 + 5 分钟熔断缓存）；新增 `elementor/document/after_save` 监听、Yoast/AIOSEO 元信息与纯摘要改动的入队保护并防止局部正文覆盖整页基准。
+3. **解析器、路由、并发安全与 O1–O4 吞吐全面加固**：
+   - 修复 `data-no-translate` 内未闭合子标签及 HTML5 隐式闭合（`<p data-no-translate>` 后接 `<p>`/`<div>`）锁死全页、`Router` 误剥离未启用 `/it/` 目录与 `?utm_source` 301 死循环、子目录安装支持、Tab 4 补齐 `seo_translate_meta` 勾选框、`coverage.php` `flock` 独占锁防并发丢写、原子 `ON DUPLICATE KEY UPDATE`（含 `wpdb::prepare()` 安全的 `LEFT(source_text, 6) = '[hash:'` 源文自愈与 `POST /snapshots/compile` 全量重建 `media-{pid}.php`）、JSON-LD `JSON_HEX_TAG` + `BreadcrumbList` `item.name`、反 `CF-Connecting-IP` 伪造（可选 `trust_cloudflare_ip`）、阿语 `noindex` 页 RTL 护栏、`FormBridge` 同源防钓鱼；
+   - `POST /push` 合并快照编译（每语种 1 次）与同页 HTML 缓存，`processTick()` 复核零重复 HTTP 且 LLM 分块增量落库（部分分块失败亦即时回写覆盖率），回归测试扩充至 **519 项断言**。
 
 ---
 
@@ -172,37 +186,38 @@
 
 1. **概览与 95% 收录大盘（Tab 1）**：实时查看各语种已锁词条数、平均覆盖率、Google 收录放行页数与异步队列进度。
 2. **按页三栏双语校对台（Tab 2）**：逐页精校译文自动升为 `status=2` 永久锁死，支持为不同语种单独指定替换图片/PDF 规格书 URL。
-3. **开放 24 个 REST API（`/wp-json/evolutiontranslate/v1/*`）与 WP-CLI**：
+3. **开放 25 个 REST API（`/wp-json/evolutiontranslate/v1/*`）与 WP-CLI**：
 
 <details>
-<summary><strong>点击展开：24 个 REST 接口清单与 WP-CLI 命令速查</strong></summary>
+<summary><strong>点击展开：25 个 REST 接口清单与 WP-CLI 命令速查</strong></summary>
 
 | # | 接口 | 方法 | 作用 |
 |---|---|---|---|
 | 1 | `/status` | `GET` | 读取全站语种、95% 门禁覆盖率、快照数、提醒模式、待翻篇数与 `upgrade_audit` 摘要 |
-| 2 | `/settings` | `GET` / `POST` | 读写品牌人设、术语锁、门禁阈值、安全总开关/IP 白名单或轮换密钥 |
+| 2 | `/settings` | `GET` / `POST` | 读写品牌人设、术语锁、门禁阈值、抓取超时、安全总开关/IP 白名单或轮换密钥 |
 | 3 | `/rollback` | `POST` | 一键回滚上一次设置快照 |
 | 4 | `/pages` | `GET` | 列出已发布页面/文章在各语种下的覆盖率与索引放行状态 |
-| 5 | `/batches` | `GET` | 按页拉取整页语义包（支持 `lang=all&only_dirty=1` 返回全语种 `dirty_hashes_union` / `missing_by_lang` + `js_ui`） |
-| 6 | `/inspector` | `GET` | 拉取单页三栏校对台详情与媒体/PDF 清单 |
-| 7 | `/push` | `POST` | 批量推回译文并重编快照，返回精确 `purged_urls` |
-| 8 | `/media` | `POST` | 保存或清空某语种的独立图片/PDF 替换映射并刷新该页缓存 |
-| 9 | `/queue` | `GET` | 查看最近异步翻译队列记录与状态 |
-| 10 | `/queue/pending` | `GET` | 毫秒级增量心跳接口（零 DOM 扫描，附主题模板变更检测与 `upgrade_audit` 摘要） |
-| 11 | `/notify/test` | `POST` | 立即发送测试邮件验证站点 SMTP / `wp_mail()` 通道 |
-| 12 | `/queue/enqueue` | `POST` | 将单篇或全站未满 `95%` 存量内容送入异步待译队列 |
-| 13 | `/queue/run` | `POST` | 立即推进若干条后台大模型翻译队列任务 |
-| 14 | `/queue/retranslate` | `POST` | 按新风格/术语表重翻指定页面或全站 `status < 2` 译文 |
-| 15 | `/llm/preview` | `POST` | 实时语义质量试翻沙箱（4 段试翻 + 5 维质检） |
-| 16 | `/snapshots/compile` | `POST` | 手动全量重编 `O(1)` PHP 快照并可选重扫覆盖率 |
-| 17 | `/snapshots/rebuild` | `POST` | 一键重建全部或指定语种编译快照、清 OPcache 并联动清 EvolutionCache |
-| 18 | `/audit/run` | `POST` | 手动启动全站分片漏翻体检（可选 `full_site` / `sync` / `notify`） |
-| 19 | `/audit/status` | `GET` | 读取最新升级/手动全站体检进度、A 类待补翻页与 B 类 `data-*` 提示明细 |
-| 20 | `/audit/tick` | `POST` | 同步推进 1 批全站体检（供后台浏览器加速轮询或 AI 代理推进至 `done`） |
-| 21 | `/audit/ignore-attr` | `POST` | 将指定技术 `data-*` 属性永久加入 `ignored_data_attrs` 并即时清除 B 类提示 |
-| 22 | `/import-trp` | `GET` / `POST` | 预览并纯净回收 TranslatePress `status=2` 人工译文 |
-| 23 | `/test-llm` | `POST` | 实测大模型 API 连通性 |
-| 24 | `/profile/detect` | `POST` | 自动扫描首页 / About / Contact 生成品牌人设与合并术语锁 |
+| 5 | `/batches` | `GET` / `POST` | 拉取整页语义包（默认 `recheck=0` 只读、支持 `lang=all` 并集与 `raw_html` 注入、`limit` 为页面包上限） |
+| 6 | `/recheck` | `POST` | 显式重算并写入 `coverage.php`（支持传 `raw_html`/`source_html` 获取 100% 确定性覆盖率） |
+| 7 | `/inspector` | `GET` | 拉取单页三栏校对台详情与媒体/PDF 清单（纯只读） |
+| 8 | `/push` | `POST` | 批量推回译文并重编快照（支持 `raw_html`/`source_html` 确定性复核），返回 `fetch_ok` 与 `purged_urls` |
+| 9 | `/media` | `POST` | 保存或清空某语种的独立图片/PDF 替换映射并刷新该页缓存 |
+| 10 | `/queue` | `GET` | 查看最近异步翻译队列记录与状态 |
+| 11 | `/queue/pending` | `GET` | 毫秒级增量心跳接口（零 DOM 扫描，附主题模板变更检测与 `upgrade_audit` 摘要） |
+| 12 | `/notify/test` | `POST` | 立即发送测试邮件验证站点 SMTP / `wp_mail()` 通道 |
+| 13 | `/queue/enqueue` | `POST` | 将单篇或全站未满 `95%` 存量内容送入异步待译队列 |
+| 14 | `/queue/run` | `POST` | 立即推进若干条后台大模型翻译队列任务 |
+| 15 | `/queue/retranslate` | `POST` | 按新风格/术语表重翻指定页面或全站 `status < 2` 译文 |
+| 16 | `/llm/preview` | `POST` | 实时语义质量试翻沙箱（4 段试翻 + 5 维质检，纯只读） |
+| 17 | `/snapshots/compile` | `POST` | 手动全量重编 `O(1)` PHP 快照并可选重扫覆盖率 |
+| 18 | `/snapshots/rebuild` | `POST` | 一键重建全部或指定语种编译快照、清 OPcache 并联动清 EvolutionCache |
+| 19 | `/audit/run` | `POST` | 手动启动全站分片漏翻体检（可选 `full_site` / `sync` / `notify`） |
+| 20 | `/audit/status` | `GET` | 读取最新升级/手动全站体检进度、A 类待补翻页与 B 类 `data-*` 提示明细 |
+| 21 | `/audit/tick` | `POST` | 同步推进 1 批全站体检（供后台浏览器 2s 自动轮询或 AI 代理推进至 `done`） |
+| 22 | `/audit/ignore-attr` | `POST` | 将指定技术 `data-*` 属性永久加入 `ignored_data_attrs` 并即时清除 B 类提示 |
+| 23 | `/import-trp` | `GET` / `POST` | 预览并纯净回收 TranslatePress `status=2` 人工译文 |
+| 24 | `/test-llm` | `POST` | 实测大模型 API 连通性 |
+| 25 | `/profile/detect` | `POST` | 自动扫描首页 / About / Contact 生成品牌人设与合并术语锁 |
 
 ```bash
 wp evot status                               # 查看各语种覆盖率、95% 门禁与队列状态
@@ -247,7 +262,7 @@ wp evolutiontranslate rotate_key             # 一键轮换 REST API 接管密�
 
 ## 验证与开发
 
-本插件自带零外部依赖的回归测试套件（`v1.4.3` 共 **396 项断言**）：
+本插件自带零外部依赖的回归测试套件（`v1.4.4` 共 **519 项断言**）：
 
 ```bash
 php -l evolution-translate.php
